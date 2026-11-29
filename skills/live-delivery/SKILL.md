@@ -69,19 +69,12 @@ schaut zu, probiert Versionen aus und schreibt Feedback ins Fenster. Die Erweite
              Version: `git diff ld/v<N-1>` und `git status` (neue Dateien direkt lesen; bei der
              ersten Version des Laufs: gegen den Ausgangs-Commit bzw. den ganzen Stand). Suche
              Fehler, fehlende Tests und Abweichungen vom Ziel '<aktuelles Ziel, inkl. Nutzerwünsche>'.
-             Lies den Diff und führe die vorhandenen Tests aus – keine eigenen Live-, Netz- oder
-             Browser-Experimente. Antworte in höchstens 3 Minuten, knapp:
+             Nutze den Skill code-review, falls vorhanden. Antworte mit:
              BLOCKER (muss vor Lieferung behoben werden), EMPFEHLUNGEN, URTEIL ok/nicht ok."
   ```
   **Kein `isolate` für den Reviewer:** ein isolierter Worktree entsteht vom letzten Commit und
-  sähe die unkommittete neue Version nicht.
-
-  **Erst das Urteil, dann liefern.** Danach `subagent wait` mit `timeout_ms: 240000`; in der
-  Zeit nichts mehr an der Version ändern, sonst prüft der Reviewer einen veralteten Stand.
-  Kommt kein Urteil: Reviewer mit `subagent interrupt` beenden und die Version mit dem Vermerk
-  „ohne Review“ in der `summary` liefern. Nie eine weitere Version anfangen, solange ein
-  Reviewer die vorige prüft. Blocker beheben, dann liefern; Empfehlungen in den Plan der
-  nächsten Version.
+  sähe die unkommittete neue Version nicht. Danach `subagent wait`, Blocker beheben, dann liefern.
+  Empfehlungen in den Plan der nächsten Version.
 - Höchstens 3 Worker gleichzeitig. Wartest du auf Worker, nutze `subagent wait`, nicht
   aufhören und nicht `sleep`.
 - Sagt der Nutzer ausdrücklich etwas anderes zu Subagents, gilt das.

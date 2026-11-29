@@ -219,10 +219,8 @@ test('parseLock ignores garbage', () => {
   assert.equal(parseLock('{"runId":"r","pid":1,"heartbeat":2}')?.runId, 'r');
 });
 
-test('promptSection carries the reviewer, goal and no-screenshot rules', () => {
+test('promptSection carries the goal and no-screenshot rules', () => {
   const p = promptSection(newRun('Ziel', 20 * 60_000, 0), 0);
-  assert.match(p, /Reviewer nur kurz/);
-  assert.match(p, /„ohne Review“/);
   assert.match(p, /Ziel mit ld_begin \(goal\) nachziehen/);
   assert.match(p, /Keine Bildschirmfotos/);
 });
