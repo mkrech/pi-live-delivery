@@ -125,7 +125,6 @@ export type LdCommand =
   | { kind: 'stop' }
   | { kind: 'versions'; n?: number }
   | { kind: 'budget'; ms?: number; raw: string }
-  | { kind: 'panel'; on?: boolean }
   | { kind: 'start'; goal: string; budgetMs: number }
   | { kind: 'help' };
 
@@ -136,8 +135,6 @@ export function parseCommand(args: string): LdCommand {
   if (text === 'stop') return { kind: 'stop' };
   const versions = /^versions?(?:\s+v?(\d+))?$/i.exec(text);
   if (versions) return { kind: 'versions', n: versions[1] ? Number(versions[1]) : undefined };
-  const panel = /^panel(?:\s+(on|off|an|aus))?$/i.exec(text);
-  if (panel) return { kind: 'panel', on: panel[1] ? /^(on|an)$/i.test(panel[1]) : undefined };
   const budget = /^budget\s+(.+)$/i.exec(text);
   if (budget) return { kind: 'budget', ms: parseDuration(budget[1]), raw: budget[1] };
   const words = text.split(/\s+/);
@@ -367,47 +364,4 @@ export function heldMessage(lock: RunLock, now: number): string {
     'Zwei Läufe im selben Arbeitsstand würden sich gegenseitig in die Commits schreiben.',
     'Beende den anderen Lauf dort mit /ld stop, oder arbeite parallel in einem eigenen Worktree (git worktree add …).',
   ].join(' ');
-}
-
-// ── panel: what is being built right now ─────────────────────────────────────
-
-function oneLine(text: string, max: number): string {
-  const t = text.replace(/\s+/g, ' ').trim();
-  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
-}
-
-function clock(ms: number): string {
-  const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-/** Plan line of the version being built: the one starting with "v<n>", else by position. */
-export function currentPlanItem(s: RunState): string | undefined {
-  const n = nextVersion(s);
-  const tagged = s.plan.find((p) => new RegExp(`^\\s*v${n}\\b`, 'i').test(p));
-  if (tagged) return tagged;
-  const untagged = s.plan.every((p) => !/^\s*v\d+\b/i.test(p));
-  return untagged ? s.plan[n - s.firstVersion] : undefined;
-}
-
-/** Lines for the panel above the editor while a run is active. */
-export function panelLines(s: RunState, now: number, width = 72): string[] {
-  const n = nextVersion(s);
-  const last = s.versions.at(-1);
-  const rest = remainingMs(s, now);
-  const phase = s.stopRequested || s.wrapupSent || rest <= 0 ? `schließt ab nach v${last?.n ?? '–'}` : `baut v${n}`;
-  const head = [
-    `LD  ${phase}`,
-    last ? `zuletzt v${last.n} (${clock(last.at)})` : 'noch keine Version',
-    rest > 0 ? `${formatDuration(rest)} übrig` : 'Budget um',
-  ].join(' · ');
-  const lines = [head];
-  const plan = currentPlanItem(s);
-  if (plan && phase.startsWith('baut')) lines.push(`    Plan:     ${oneLine(plan, width - 14)}`);
-  const open = openFeedback(s);
-  if (open.length) {
-    const more = open.length > 1 ? ` (+${open.length - 1} weitere)` : '';
-    lines.push(`    Feedback: „${oneLine(open.at(-1)!.text, width - 18 - more.length)}“${more}`);
-  }
-  return lines;
 }

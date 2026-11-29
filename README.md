@@ -35,7 +35,6 @@ Deinstallieren: `pi remove <pfad>/live-delivery`.
 | `/ld stop` | Abschluss anfordern: letzte Version, dann `ld_done` |
 | `/ld versions` | gelieferte Versionen |
 | `/ld versions 2` | v2 als Worktree neben dem Repo auschecken (`<repo>-ld-v2`) und Vorschau-Kommando zeigen |
-| `/ld panel [on\|off]` | Panel über der Eingabe ein/aus (Standard: an). Zeigt, welche Version gerade gebaut wird, ihre Planzeile und dein neuestes offenes Feedback |
 
 Ein neuer Lauf im selben Repo **zählt weiter**: existieren schon Tags `ld/v1`…`ld/vN`, startet er
 bei v(N+1), und die alten Tags bleiben unangetastet. So kollidiert ein zweiter Lauf nicht mit dem

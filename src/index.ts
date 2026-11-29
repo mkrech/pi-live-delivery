@@ -18,14 +18,13 @@ import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
   CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, WRAPUP_GRACE_MS, graceOver, checkLock, heldMessage, parseLock, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
-  isControlInput, lastAssistantText, panelLines, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
+  isControlInput, lastAssistantText, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
   remainingMs, stateFromEntries, statusText, wrapupMessage, type LockCheck, type RunLock, type RunState,
 } from './core.ts';
 import { EXTENSION_DIR, formatBuild, readBuildInfo, staleWarning } from './build-info.ts';
 import { checkRepo, commitAll, excludeStateDir, headCommit, initRepo, listVersionTags, publishVersion, worktreeFor, type ExecLike } from './git.ts';
 
 const STATUS_KEY = 'live-delivery';
-const PANEL_KEY = 'live-delivery';
 
 const HELP = [
   'Live-Delivery – Befehle:',
@@ -34,7 +33,6 @@ const HELP = [
   '  /ld budget 30m        Gesamtbudget ändern',
   '  /ld stop              Abschluss anfordern (letzte Version, dann ld_done)',
   '  /ld versions [n]      Versionen auflisten / v<n> als Worktree auschecken',
-  '  /ld panel [on|off]    Anzeige über der Eingabe (was gerade gebaut wird) ein/aus',
 ].join('\n');
 
 const fsAdapter = {
@@ -73,8 +71,6 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
   let activitySinceContinue = false;
   let idleContinues = 0;
   let ticker: ReturnType<typeof setInterval> | undefined;
-  /** Panel above the editor: on by default while a run is active. */
-  let panelOn = true;
 
   const exec: ExecLike = (command, args, options) => pi.exec(command, args, options);
 
@@ -187,11 +183,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
     } catch {
       /* status line is optional */
     }
-    try {
-      ctx.ui.setWidget?.(PANEL_KEY, isActive(state) && panelOn ? panelLines(state, now()) : undefined, { placement: 'aboveEditor' });
-    } catch {
-      /* the panel is optional */
-    }
+
   }
 
   /**
@@ -526,9 +518,9 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
   // ── command ────────────────────────────────────────────────────────────────
 
   pi.registerCommand('ld', {
-    description: 'Live-Delivery: /ld <aufgabe> [20m] | status | stop | budget <dauer> | versions [n] | panel [on|off]',
+    description: 'Live-Delivery: /ld <aufgabe> [20m] | status | stop | budget <dauer> | versions [n]',
     getArgumentCompletions: (prefix) =>
-      ['status', 'stop', 'budget ', 'versions', 'panel', 'help']
+      ['status', 'stop', 'budget ', 'versions', 'help']
         .filter((c) => c.startsWith(prefix))
         .map((c) => ({ value: c, label: c.trim() })),
     async handler(args, ctx) {
@@ -543,14 +535,6 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       const build = `${formatBuild(loaded)}${stale ? `\n⚠ ${stale}` : ''}`;
       if (cmd.kind === 'help') return say(`${HELP}\n\n${build}`);
       if (cmd.kind === 'status') return say(`${statusText(state, now())}\n\n${build}`, stale ? 'warning' : 'info');
-
-      if (cmd.kind === 'panel') {
-        panelOn = cmd.on ?? !panelOn;
-        updateStatus(ctx);
-        return say(panelOn
-          ? `Panel an${isActive(state) ? '' : ' (erscheint, sobald ein Lauf läuft)'}.`
-          : 'Panel aus. Wieder einschalten: /ld panel on');
-      }
 
       if (cmd.kind === 'budget') {
         if (!isActive(state)) return say('Kein aktiver Lauf.', 'warning');

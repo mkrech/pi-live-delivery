@@ -28,7 +28,6 @@ function harness(cwd: string, opts: { confirm?: boolean; sessionId?: string } = 
   const names: string[] = [];
   const notes: string[] = [];
   const status = new Map<string, string | undefined>();
-  const widgets = new Map<string, string[] | undefined>();
   let idle = true;
   const aborts = { count: 0 };
   const ctx = {
@@ -41,7 +40,6 @@ function harness(cwd: string, opts: { confirm?: boolean; sessionId?: string } = 
       notify: (m: string) => notes.push(m),
       confirm: async () => opts.confirm ?? true,
       setStatus: (k: string, v: string | undefined) => status.set(k, v),
-      setWidget: (k: string, v: string[] | undefined) => widgets.set(k, v),
     },
   };
   const pi: any = {
@@ -69,7 +67,7 @@ function harness(cwd: string, opts: { confirm?: boolean; sessionId?: string } = 
     context: { llmMessages: [{ role: 'assistant', content: [{ type: 'text', text: lastText }] }], contextMessages: [], contextEntries: [], pendingMessages: [], canContinue: true },
     ...extra,
   });
-  return { pi, ctx, handlers, tools, commands, entries, sentUser, sentMsg, names, widgets, aborts, notes, status, emit, tool, command, settle, setIdle: (v: boolean) => { idle = v; } };
+  return { pi, ctx, handlers, tools, commands, entries, sentUser, sentMsg, names, aborts, notes, status, emit, tool, command, settle, setIdle: (v: boolean) => { idle = v; } };
 }
 
 function withClock<T>(fn: (advance: (ms: number) => void) => Promise<T>): Promise<T> {
@@ -505,34 +503,6 @@ test('session is named after the run, so /resume tells it apart from worker sess
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('/ld panel: shown while a run is active, follows plan and feedback, can be switched off', async () => {
-  const dir = lockedRepo();
-  const h = harness(dir);
-  liveDelivery(h.pi);
-  await h.command('Abfahrtstafel 20m');
-  await h.tool('ld_begin', { plan: ['v1: Tafel', 'v2: Live-Daten'] });
-  assert.match(h.widgets.get('live-delivery')?.[0] ?? '', /^LD  baut v1/);
-  assert.equal(h.widgets.get('live-delivery')?.[1], '    Plan:     v1: Tafel');
-
-  await h.emit('input', { text: 'Logo vor die Uhr', source: 'interactive' });
-  assert.match(h.widgets.get('live-delivery')?.at(-1) ?? '', /Feedback: „Logo vor die Uhr“/);
-
-  writeFileSync(join(dir, 'index.html'), '<p>v1</p>');
-  await h.tool('ld_publish', { summary: 'Tafel' });
-  assert.match(h.widgets.get('live-delivery')?.[0] ?? '', /^LD  baut v2 · zuletzt v1/);
-  assert.equal(h.widgets.get('live-delivery')?.[1], '    Plan:     v2: Live-Daten');
-
-  await h.command('panel off');
-  assert.equal(h.widgets.get('live-delivery'), undefined);
-  assert.match(h.notes.at(-1) ?? '', /Panel aus/);
-  await h.command('panel');
-  assert.match(h.widgets.get('live-delivery')?.[0] ?? '', /^LD  baut v2/);
-
-  await h.tool('ld_done', { fazit: 'fertig' });
-  assert.equal(h.widgets.get('live-delivery'), undefined);
-  rmSync(dir, { recursive: true, force: true });
-});
-
 test('hard stop: 3 minutes after the wrap-up the run is closed and a busy agent aborted', async () => {
   const dir = lockedRepo();
   await withClock(async (advance) => {
@@ -565,7 +535,6 @@ test('hard stop: 3 minutes after the wrap-up the run is closed and a busy agent 
     assert.match(st, /abgebrochen: 3 Min nach der Abschluss-Nachricht/);
     assert.match(h.notes.at(-1) ?? '', /nach der Nachfrist abgebrochen. 1 Version/);
     assert.equal(existsSync(join(dir, '.ld/lock')), false);
-    assert.equal(h.widgets.get('live-delivery'), undefined);
 
     // the abort settles the agent: no continue, no second close
     assert.equal(await h.settle('x', { outcome: 'aborted' }), undefined);
