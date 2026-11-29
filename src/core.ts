@@ -230,6 +230,9 @@ export function promptSection(s: RunState, now: number): string {
     '- Jede Version: bauen, testen, vor ld_publish einen Reviewer-Subagent den Diff prüfen lassen (sofern subagent verfügbar). Reviewer ohne `isolate`, mit `cwd` im Repo: die neue Version liegt noch unkommittet im Arbeitsstand.',
     '- Liefern nur mit ld_publish (commit + tag). Nicht selbst committen oder taggen, ld/*-Tags nie löschen oder verschieben.',
     '- Unabhängige Teile ab v2 parallel mit `subagent` und `isolate: true`, höchstens 3 Worker gleichzeitig.',
+    '- Reviewer nur kurz und nur auf den Diff (Tests ja, keine Live-, Netz- oder Browser-Experimente). Erst nach seinem Urteil liefern; dauert er zu lange, abbrechen und mit dem Vermerk „ohne Review“ liefern.',
+    '- Ändert oder widerspricht Feedback dem Ziel, das Ziel mit ld_begin (goal) nachziehen.',
+    '- Keine Bildschirmfotos, keine Steuerung der Programme des Nutzers (screencapture, osascript, Fenster/Tabs neu laden). Höchstens eine Seite mit `open` öffnen, wenn der Nutzer das will.',
     '- Am Ende oder wenn das Ziel erreicht ist: erst die Todos abgleichen (gelieferte abhaken, nicht geschaffte entfernen), dann ld_done.',
   ];
   if (s.stopRequested) lines.push('- STOPP angefordert: nichts Neues beginnen, abschließen.');

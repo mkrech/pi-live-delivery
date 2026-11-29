@@ -244,6 +244,16 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
     return r.root;
   }
 
+  /** Name the session after the run, so /resume shows it apart from pier worker sessions. */
+  function nameSession(goal: string): void {
+    const short = goal.length > 60 ? `${goal.slice(0, 59).trimEnd()}…` : goal;
+    try {
+      pi.setSessionName?.(`LD · ${short}`);
+    } catch {
+      /* naming is a convenience */
+    }
+  }
+
   function endRun(fazit: string | undefined): void {
     if (!state) return;
     state.done = true;
@@ -337,7 +347,8 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
     label: 'Live-Delivery: Plan',
     description:
       'Start or re-plan a live-delivery run: record the goal and the version plan (v1 smallest runnable slice first). '
-      + 'If /ld already started a run, call it with the plan only. Re-call it whenever the plan changes.',
+      + 'If /ld already started a run, call it with the plan only. Re-call it whenever the plan changes, '
+      + 'and pass an updated goal when user feedback changes or contradicts the goal (reviewers check against it).',
     promptSnippet: 'ld_begin: record goal and version plan of a live-delivery run',
     parameters: Type.Object({
       plan: Type.Array(Type.String(), { description: 'Planned versions in order, one short line each ("v1: …")' }),
@@ -364,11 +375,15 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
         const stale = staleWarning(loaded, extensionDir);
         if (stale) lockNote += `\nHinweis für den Nutzer: ${stale}`;
         state = newRun(params.goal, ms, now(), params.plan, highestExisting + 1, base);
+        nameSession(state.goal);
         if (r0) writeLock(r0, state);
         startTicker();
       } else {
         state.plan = params.plan;
-        if (params.goal) state.goal = params.goal.trim();
+        if (params.goal) {
+          state.goal = params.goal.trim();
+          nameSession(state.goal);
+        }
       }
       const r = root ?? (await ensureRoot(ctx.cwd));
       persist();
@@ -589,6 +604,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       if (highest > 0) say(`Repo hat schon Versionen bis v${highest}. Dieser Lauf startet bei v${highest + 1}; alte Tags bleiben unangetastet.`);
 
       state = newRun(cmd.goal, cmd.budgetMs, now(), [], highest + 1, await headCommit(exec, r));
+      nameSession(state.goal);
       writeLock(r, state);
       activitySinceContinue = false;
       idleContinues = 0;

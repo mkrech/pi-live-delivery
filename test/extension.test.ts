@@ -25,6 +25,7 @@ function harness(cwd: string, opts: { confirm?: boolean; sessionId?: string } = 
   const entries: any[] = [];
   const sentUser: any[] = [];
   const sentMsg: any[] = [];
+  const names: string[] = [];
   const notes: string[] = [];
   const status = new Map<string, string | undefined>();
   let idle = true;
@@ -46,6 +47,7 @@ function harness(cwd: string, opts: { confirm?: boolean; sessionId?: string } = 
     appendEntry: (customType: string, data: unknown) => entries.push({ type: 'custom', customType, data: structuredClone(data) }),
     sendUserMessage: (c: unknown, o: unknown) => sentUser.push({ c, o }),
     sendMessage: (m: unknown, o: unknown) => sentMsg.push({ m, o }),
+    setSessionName: (n: string) => names.push(n),
     exec: async (command: string, args: string[], o: { cwd: string }) => {
       const r = spawnSync(command, args, { cwd: o.cwd, env: gitEnv, encoding: 'utf8' });
       return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', code: r.status ?? 1, killed: false, truncated: false };
@@ -63,7 +65,7 @@ function harness(cwd: string, opts: { confirm?: boolean; sessionId?: string } = 
     context: { llmMessages: [{ role: 'assistant', content: [{ type: 'text', text: lastText }] }], contextMessages: [], contextEntries: [], pendingMessages: [], canContinue: true },
     ...extra,
   });
-  return { pi, ctx, handlers, tools, commands, entries, sentUser, sentMsg, notes, status, emit, tool, command, settle, setIdle: (v: boolean) => { idle = v; } };
+  return { pi, ctx, handlers, tools, commands, entries, sentUser, sentMsg, names, notes, status, emit, tool, command, settle, setIdle: (v: boolean) => { idle = v; } };
 }
 
 function withClock<T>(fn: (advance: (ms: number) => void) => Promise<T>): Promise<T> {
@@ -484,5 +486,17 @@ test('loaded version: shown in /ld status; a changed extension asks before start
   await yes.command('Lauf 10m');
   assert.equal(yes.sentUser.length, 1);
   rmSync(ext, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('session is named after the run, so /resume tells it apart from worker sessions', async () => {
+  const dir = lockedRepo();
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Abfahrtstafeln für Berlin 20m');
+  assert.equal(h.names.at(-1), 'LD · Abfahrtstafeln für Berlin');
+  await h.tool('ld_begin', { plan: ['v1'], goal: 'Abfahrtstafeln für Berlin mit DB-Logo oben links und einer sehr langen Beschreibung dazu' });
+  assert.match(h.names.at(-1) ?? '', /^LD · Abfahrtstafeln für Berlin mit DB-Logo .*…$/);
+  assert.ok((h.names.at(-1) ?? '').length <= 66);
   rmSync(dir, { recursive: true, force: true });
 });

@@ -58,6 +58,7 @@ die nächste Version ein und wird beim nächsten `ld_publish` als erledigt marki
 | Zustand | Session-Einträge (übersteht `/resume`), Kopie in `.ld/state.json` (nie committet) |
 | Sperre | Ein Lauf pro Arbeitsstand: `.ld/lock` (Lauf, Session, Prozess, Lebenszeichen). Eine zweite pi-Session im selben Checkout kann keinen Lauf starten und `ld_publish` liefert nicht, wenn ein anderer Lauf die Sperre hat. Verwaiste Sperren (Prozess beendet oder 10 Min ohne Lebenszeichen) übernimmt `/ld` nach Rückfrage. Parallel arbeiten: eigener Worktree |
 | Geladener Stand | pi lädt die Erweiterung nur beim Start. Sind die Dateien seitdem geändert, warnt `/ld status`, und `/ld` fragt vor dem Start nach. Nach Änderungen pi in **allen** Tabs neu starten |
+| Session-Name | Beim Start heißt die Session `LD · <Ziel>`, damit `/resume` sie von den Sessions der pier-Worker (Reviewer, Builder) unterscheidet |
 
 Schutzregeln beim Weitermachen:
 
