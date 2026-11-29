@@ -30,11 +30,13 @@ function harness(cwd: string, opts: { confirm?: boolean; sessionId?: string } = 
   const status = new Map<string, string | undefined>();
   const widgets = new Map<string, string[] | undefined>();
   let idle = true;
+  const aborts = { count: 0 };
   const ctx = {
     cwd,
     hasUI: true,
     sessionManager: { getBranch: () => entries, getSessionId: () => opts.sessionId ?? 'sess-test' },
     isIdle: () => idle,
+    abort: () => { aborts.count++; },
     ui: {
       notify: (m: string) => notes.push(m),
       confirm: async () => opts.confirm ?? true,
@@ -67,7 +69,7 @@ function harness(cwd: string, opts: { confirm?: boolean; sessionId?: string } = 
     context: { llmMessages: [{ role: 'assistant', content: [{ type: 'text', text: lastText }] }], contextMessages: [], contextEntries: [], pendingMessages: [], canContinue: true },
     ...extra,
   });
-  return { pi, ctx, handlers, tools, commands, entries, sentUser, sentMsg, names, widgets, notes, status, emit, tool, command, settle, setIdle: (v: boolean) => { idle = v; } };
+  return { pi, ctx, handlers, tools, commands, entries, sentUser, sentMsg, names, widgets, aborts, notes, status, emit, tool, command, settle, setIdle: (v: boolean) => { idle = v; } };
 }
 
 function withClock<T>(fn: (advance: (ms: number) => void) => Promise<T>): Promise<T> {
@@ -528,5 +530,82 @@ test('/ld panel: shown while a run is active, follows plan and feedback, can be 
 
   await h.tool('ld_done', { fazit: 'fertig' });
   assert.equal(h.widgets.get('live-delivery'), undefined);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('hard stop: 3 minutes after the wrap-up the run is closed and a busy agent aborted', async () => {
+  const dir = lockedRepo();
+  await withClock(async (advance) => {
+    const h = harness(dir);
+    liveDelivery(h.pi);
+    await h.command('Rechner 5m');
+    h.setIdle(false);
+    writeFileSync(join(dir, 'a.txt'), '1');
+    await h.tool('ld_publish', { summary: 'eins' });
+
+    advance(6 * MIN);
+    await h.emit('tool_execution_end', {});
+    assert.equal(h.sentMsg.length, 1);
+    assert.match(h.sentMsg[0].m.content, /nicht weiter debuggen/);
+    assert.match(h.sentMsg[0].m.content, /subagent interrupt/);
+    assert.match(h.sentMsg[0].m.content, /Nach 3 Min bricht live-delivery den Lauf sonst selbst ab/);
+
+    // still debugging within the grace period: nothing happens
+    advance(2 * MIN);
+    await h.emit('tool_execution_end', {});
+    assert.equal(h.aborts.count, 0);
+    assert.match((await h.tool('ld_status', {})).content[0].text, /^Lauf aktiv/);
+
+    // grace over: closed, agent aborted, user told
+    advance(1 * MIN + 1000);
+    await h.emit('tool_execution_end', {});
+    assert.equal(h.aborts.count, 1);
+    const st = (await h.tool('ld_status', {})).content[0].text;
+    assert.match(st, /^Lauf beendet/);
+    assert.match(st, /abgebrochen: 3 Min nach der Abschluss-Nachricht/);
+    assert.match(h.notes.at(-1) ?? '', /nach der Nachfrist abgebrochen. 1 Version/);
+    assert.equal(existsSync(join(dir, '.ld/lock')), false);
+    assert.equal(h.widgets.get('live-delivery'), undefined);
+
+    // the abort settles the agent: no continue, no second close
+    assert.equal(await h.settle('x', { outcome: 'aborted' }), undefined);
+    await h.emit('agent_settled', { aborted: true });
+    assert.equal(h.aborts.count, 1);
+  });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('hard stop after /ld stop; an idle agent is not aborted, only the run closed', async () => {
+  const dir = lockedRepo();
+  await withClock(async (advance) => {
+    const h = harness(dir);
+    liveDelivery(h.pi);
+    await h.command('Rechner 30m');
+    await h.command('stop');
+    advance(3 * MIN + 1000);
+    h.setIdle(true);
+    await h.emit('tool_execution_end', {});
+    assert.equal(h.aborts.count, 0);
+    assert.match((await h.tool('ld_status', {})).content[0].text, /^Lauf beendet/);
+  });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('/ld budget after the wrap-up reopens the run and clears the grace period', async () => {
+  const dir = lockedRepo();
+  await withClock(async (advance) => {
+    const h = harness(dir);
+    liveDelivery(h.pi);
+    await h.command('Rechner 5m');
+    h.setIdle(false);
+    advance(6 * MIN);
+    await h.emit('tool_execution_end', {});
+    assert.equal(h.sentMsg.length, 1);
+    await h.command('budget 20m');
+    advance(4 * MIN);
+    await h.emit('tool_execution_end', {});
+    assert.equal(h.aborts.count, 0);
+    assert.match((await h.tool('ld_status', {})).content[0].text, /^Lauf aktiv/);
+  });
   rmSync(dir, { recursive: true, force: true });
 });

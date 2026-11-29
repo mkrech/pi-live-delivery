@@ -54,7 +54,7 @@ die nächste Version ein und wird beim nächsten `ld_publish` als erledigt marki
 | `ld_status` | Status für den Agent |
 | `ld_done` | Lauf beenden mit Fazit |
 | Weitermachen | Hook `agent_before_settle`: solange Budget übrig ist, kommt eine Weiter-Nachricht |
-| Abschluss | Budget um oder `/ld stop`: genau eine Abschluss-Nachricht, danach endet der Lauf. Arbeitet der Agent über das Budget hinaus, wird sie nach dem nächsten Tool-Aufruf als Steer eingespielt |
+| Abschluss | Budget um oder `/ld stop`: genau eine Abschluss-Nachricht, danach endet der Lauf. Arbeitet der Agent über das Budget hinaus, wird sie nach dem nächsten Tool-Aufruf als Steer eingespielt. Kommt 3 Min nach der Abschluss-Nachricht kein `ld_done`, bricht live-delivery den Agent ab und schließt den Lauf (nicht Geliefertes bleibt unkommittet liegen) |
 | Prompt | Während eines Laufs: Ziel, Restbudget, Arbeitsweise im Systemprompt |
 | Zustand | Session-Einträge (übersteht `/resume`), Kopie in `.ld/state.json` (nie committet) |
 | Sperre | Ein Lauf pro Arbeitsstand: `.ld/lock` (Lauf, Session, Prozess, Lebenszeichen). Eine zweite pi-Session im selben Checkout kann keinen Lauf starten und `ld_publish` liefert nicht, wenn ein anderer Lauf die Sperre hat. Verwaiste Sperren (Prozess beendet oder 10 Min ohne Lebenszeichen) übernimmt `/ld` nach Rückfrage. Parallel arbeiten: eigener Worktree |

@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
-  CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, checkLock, heldMessage, parseLock, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
+  CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, WRAPUP_GRACE_MS, graceOver, checkLock, heldMessage, parseLock, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
   isControlInput, lastAssistantText, panelLines, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
   remainingMs, stateFromEntries, statusText, wrapupMessage, type LockCheck, type RunLock, type RunState,
 } from './core.ts';
@@ -207,10 +207,46 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
     } catch {
       return;
     }
-    state.wrapupSent = true;
+    markWrapup();
     persist();
     updateStatus(ctx);
     pi.sendMessage({ customType: WRAPUP_MESSAGE, content: wrapupMessage(state, now()), display: true }, { deliverAs: 'steer' });
+  }
+
+  function markWrapup(): void {
+    if (!state) return;
+    state.wrapupSent = true;
+    state.wrapupAt ??= now();
+  }
+
+  /**
+   * The wrap-up was sent and the agent still has not called ld_done after the grace period
+   * (e.g. it keeps debugging an unfinished version): close the run and abort the agent.
+   */
+  function enforceGrace(ctx: ExtensionContext | undefined = lastCtx): void {
+    if (!graceOver(state, now())) return;
+    let busy = false;
+    try {
+      busy = !!ctx && !ctx.isIdle();
+    } catch {
+      /* treat as idle */
+    }
+    const n = state!.versions.length;
+    endRun(`abgebrochen: ${formatDuration(WRAPUP_GRACE_MS)} nach der Abschluss-Nachricht noch kein ld_done`);
+    if (busy) {
+      try {
+        ctx!.abort();
+      } catch {
+        /* the run is closed either way */
+      }
+    }
+    if (ctx?.hasUI) {
+      ctx.ui.notify(
+        `live-delivery: Lauf nach der Nachfrist abgebrochen. ${n} Version(en) geliefert; nicht Geliefertes liegt unkommittet im Arbeitsstand. `
+        + 'Laufende Subagents ggf. selbst beenden.',
+        'warning',
+      );
+    }
   }
 
   function startTicker(): void {
@@ -219,6 +255,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       updateStatus();
       heartbeat();
       enforceBudget();
+      enforceGrace();
     }, 30_000);
     ticker.unref?.();
   }
@@ -306,6 +343,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
     lastCtx = ctx;
     activitySinceContinue = true;
     enforceBudget(ctx);
+    enforceGrace(ctx);
   });
 
   pi.on('agent_before_settle', (event, ctx) => {
@@ -324,7 +362,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       if (ctx.hasUI) ctx.ui.notify('live-delivery: Auto-Weiter pausiert – keine Tool-Aktivität mehr. Schreib eine Nachricht, um weiterzumachen, oder /ld stop.', 'warning');
       return;
     }
-    if (decision.action === 'wrapup' && state) state.wrapupSent = true;
+    if (decision.action === 'wrapup') markWrapup();
     idleContinues = activitySinceContinue ? 0 : idleContinues + 1;
     activitySinceContinue = false;
     updateStatus(ctx);
@@ -518,7 +556,10 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
         if (!isActive(state)) return say('Kein aktiver Lauf.', 'warning');
         if (!cmd.ms) return say(`Budget "${cmd.raw}" nicht lesbar (Beispiele: 20m, 1h30m).`, 'error');
         state.budgetMs = cmd.ms;
-        if (remainingMs(state, now()) > 0) state.wrapupSent = false;
+        if (remainingMs(state, now()) > 0 && !state.stopRequested) {
+          state.wrapupSent = false;
+          state.wrapupAt = undefined;
+        }
         persist();
         updateStatus(ctx);
         return say(`Budget jetzt ${formatDuration(cmd.ms)}, übrig ${formatDuration(remainingMs(state, now()))}.`);
@@ -527,7 +568,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       if (cmd.kind === 'stop') {
         if (!isActive(state)) return say('Kein aktiver Lauf.', 'warning');
         state.stopRequested = true;
-        state.wrapupSent = true;
+        markWrapup();
         persist();
         updateStatus(ctx);
         const message = { customType: STOP_MESSAGE, content: wrapupMessage(state, now()), display: true };

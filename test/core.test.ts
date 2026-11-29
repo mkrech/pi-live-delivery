@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_BUDGET_MS, MAX_IDLE_CONTINUES, STATE_ENTRY, continueMessage, decideSettle, endsWithQuestion, formatDuration,
-  LOCK_STALE_MS, checkLock, currentPlanItem, panelLines, isControlInput, lastAssistantText, newRun, parseLock, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
+  LOCK_STALE_MS, WRAPUP_GRACE_MS, checkLock, graceOver, wrapupMessage, currentPlanItem, panelLines, isControlInput, lastAssistantText, newRun, parseLock, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
   stateFromEntries, statusText, type SettleInput,
 } from '../src/core.ts';
 
@@ -258,4 +258,16 @@ test('panelLines: phase, last version, plan line and newest open feedback', () =
   s.stopRequested = true;
   assert.match(panelLines(s, 0)[0], /^LD  schließt ab nach v1/);
   assert.equal(panelLines(s, 0).some((line) => line.includes('Plan:')), false);
+});
+
+test('graceOver only after the grace period of an open run with a sent wrap-up', () => {
+  const s = newRun('Z', 5 * 60_000, 0);
+  assert.equal(graceOver(s, 10 * WRAPUP_GRACE_MS), false);
+  s.wrapupSent = true;
+  s.wrapupAt = 1000;
+  assert.equal(graceOver(s, 1000 + WRAPUP_GRACE_MS - 1), false);
+  assert.equal(graceOver(s, 1000 + WRAPUP_GRACE_MS), true);
+  s.done = true;
+  assert.equal(graceOver(s, 1000 + WRAPUP_GRACE_MS), false);
+  assert.match(wrapupMessage(newRun('Z', 60_000, 0), 0), /nicht weiter debuggen, nicht liefern/);
 });

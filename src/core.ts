@@ -11,6 +11,8 @@ export const WRAPUP_MESSAGE = 'ld.wrapup';
 export const DEFAULT_BUDGET_MS = 20 * 60_000;
 /** Auto-continues in a row without any tool activity before the loop pauses itself. */
 export const MAX_IDLE_CONTINUES = 2;
+/** After the wrap-up message the agent gets this long to finish; then the run is aborted and closed. */
+export const WRAPUP_GRACE_MS = 3 * 60_000;
 
 export interface Version {
   n: number;
@@ -46,6 +48,8 @@ export interface RunState {
   stopRequested: boolean;
   /** The wrap-up continuation (budget over or stop) was already sent. */
   wrapupSent: boolean;
+  /** When the wrap-up message went out; the grace period counts from here. */
+  wrapupAt?: number;
   /** ld_done was called or the run was closed. */
   done: boolean;
   fazit?: string;
@@ -211,11 +215,18 @@ export function wrapupMessage(s: RunState, now: number): string {
   const why = s.stopRequested ? 'Der Nutzer hat /ld stop ausgelöst.' : `Das Budget (${formatDuration(s.budgetMs)}) ist aufgebraucht.`;
   void now;
   return [
-    `[live-delivery] ${why}`,
-    'Beginne nichts Neues. Bring den aktuellen Stand in einen lauffähigen Zustand,',
-    'liefere ihn mit ld_publish, falls es seit der letzten Version Änderungen gibt, und rufe dann ld_done mit einem kurzen Fazit auf.',
-    'Bring vorher die Todos auf den Stand (todo_write, falls verfügbar): gelieferte Versionen abhaken, nicht mehr geschaffte entfernen oder als offen im Fazit nennen.',
+    `[live-delivery] ${why} Beginne nichts Neues.`,
+    'Ist der aktuelle Stand lauffähig (Tests grün) und gibt es seit der letzten Version Änderungen, liefere ihn mit ld_publish.',
+    'Ist die angefangene Version nicht in wenigen Minuten lauffähig: nicht weiter debuggen, nicht liefern – der Stand bleibt unkommittet liegen –, sondern im Fazit als offen nennen.',
+    'Beende laufende Subagents (subagent interrupt) und warte nicht mehr auf sie.',
+    'Bring die Todos auf den Stand (todo_write, falls verfügbar): gelieferte Versionen abhaken, nicht geschaffte entfernen oder im Fazit nennen.',
+    `Dann ld_done mit kurzem Fazit. Nach ${formatDuration(WRAPUP_GRACE_MS)} bricht live-delivery den Lauf sonst selbst ab.`,
   ].join(' ');
+}
+
+/** True when the grace period after the wrap-up message is over and the run is still open. */
+export function graceOver(s: RunState | undefined, now: number): boolean {
+  return isActive(s) && s.wrapupSent && typeof s.wrapupAt === 'number' && now - s.wrapupAt >= WRAPUP_GRACE_MS;
 }
 
 /** System-prompt section while a run is active. Budget is rounded to minutes to keep it stable. */

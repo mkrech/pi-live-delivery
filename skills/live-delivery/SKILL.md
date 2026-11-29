@@ -27,6 +27,11 @@ schaut zu, probiert Versionen aus und schreibt Feedback ins Fenster. Die Erweite
 4. **Ende:** Ziel erreicht, Budget aufgebraucht oder `/ld stop` → letzte lauffähige Version
    liefern (falls Änderungen offen sind), dann `ld_done` mit Fazit: was geliefert ist, was fehlt,
    wie man die letzte Version startet.
+   - Nach der Abschluss-Nachricht nichts Neues anfangen. Ist die angefangene Version nicht in
+     wenigen Minuten lauffähig: **nicht weiter debuggen**, nicht liefern (der Stand bleibt
+     unkommittet liegen), im Fazit als offen nennen.
+   - Laufende Subagents mit `subagent interrupt` beenden, nicht mehr auf sie warten.
+   - 3 Minuten nach der Abschluss-Nachricht bricht live-delivery den Lauf selbst ab.
 
 ## Regeln
 
@@ -77,6 +82,8 @@ schaut zu, probiert Versionen aus und schreibt Feedback ins Fenster. Die Erweite
   Empfehlungen in den Plan der nächsten Version.
 - Höchstens 3 Worker gleichzeitig. Wartest du auf Worker, nutze `subagent wait`, nicht
   aufhören und nicht `sleep`.
+- Nicht gegen Dateien bauen, die ein Subagent noch schreibt (z. B. Tests): erst sein Ergebnis
+  mit `subagent wait` abholen, dann weitermachen.
 - Sagt der Nutzer ausdrücklich etwas anderes zu Subagents, gilt das.
 
 ## Gute erste Versionen
