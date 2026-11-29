@@ -50,7 +50,9 @@ export default function liveDelivery(pi: ExtensionAPI): void {
   let state: RunState | undefined;
   let root: string | undefined;
   let lastCtx: ExtensionContext | undefined;
-  let activitySinceContinue = true;
+  // Only tool calls count as activity. A user message or a run start resets the idle counter but
+  // is not activity itself, so the guard pauses after exactly MAX_IDLE_CONTINUES empty continues.
+  let activitySinceContinue = false;
   let idleContinues = 0;
   let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -135,7 +137,7 @@ export default function liveDelivery(pi: ExtensionAPI): void {
     } catch {
       state = undefined;
     }
-    activitySinceContinue = true;
+    activitySinceContinue = false;
     idleContinues = 0;
     if (isActive(state)) startTicker();
     updateStatus(ctx);
@@ -180,7 +182,7 @@ export default function liveDelivery(pi: ExtensionAPI): void {
     if (!t || t.startsWith('/')) return { action: 'continue' };
     state.feedback.push({ at: now(), text: t });
     idleContinues = 0;
-    activitySinceContinue = true;
+    activitySinceContinue = false;
     persist();
     return { action: 'continue' };
   });
@@ -456,7 +458,7 @@ export default function liveDelivery(pi: ExtensionAPI): void {
       if (highest > 0) say(`Repo hat schon Versionen bis v${highest}. Dieser Lauf startet bei v${highest + 1}; alte Tags bleiben unangetastet.`);
 
       state = newRun(cmd.goal, cmd.budgetMs, now(), [], highest + 1, await headCommit(exec, r));
-      activitySinceContinue = true;
+      activitySinceContinue = false;
       idleContinues = 0;
       persist();
       startTicker();

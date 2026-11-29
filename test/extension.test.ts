@@ -185,15 +185,24 @@ test('guards: aborted runs, other continuations, idle loop pause, /ld stop', asy
   assert.equal(await h.settle('x', { outcome: 'aborted' }), undefined);
   assert.equal(await h.settle('x', { continue: true }), undefined);
 
-  // idle guard: continue, continue, continue, then pause without tool activity
-  assert.equal((await h.settle()).continue, true);
+  // idle guard: exactly MAX_IDLE_CONTINUES (2) empty continues, then pause
   assert.equal((await h.settle()).continue, true);
   assert.equal((await h.settle()).continue, true);
   assert.equal(await h.settle(), undefined);
   assert.match(h.notes.at(-1) ?? '', /Auto-Weiter pausiert/);
-  // user input revives the loop
-  await h.emit('input', { text: 'mach weiter', source: 'interactive' });
+
+  // user input revives the loop; a text-only reply to it again gets exactly 2 continues
+  await h.emit('input', { text: 'nur Text bitte', source: 'interactive' });
   assert.equal((await h.settle()).continue, true);
+  assert.equal((await h.settle()).continue, true);
+  assert.equal(await h.settle(), undefined);
+
+  // tool activity keeps the loop going
+  await h.emit('input', { text: 'mach weiter', source: 'interactive' });
+  for (let i = 0; i < 4; i++) {
+    await h.emit('tool_execution_end', {});
+    assert.equal((await h.settle()).continue, true);
+  }
 
   // /ld stop while busy → steer message, then nothing more is forced
   h.setIdle(false);
