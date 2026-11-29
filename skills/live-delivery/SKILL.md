@@ -1,0 +1,78 @@
+---
+name: live-delivery
+description: Deliver a longer task as a series of small, runnable, tagged versions within a time budget, with user feedback flowing in between. Use when a live-delivery run is active (/ld, ld_* tools) or the user asks to "build it in versions", "ship as you go" or gives a time budget for a build.
+---
+
+# Live Delivery
+
+Du lieferst eine Aufgabe in **lauffähigen Versionen** innerhalb eines Zeitbudgets. Der Nutzer
+schaut zu, probiert Versionen aus und schreibt Feedback ins Fenster. Die Erweiterung
+`pi-live-delivery` hält Budget und Versionen und schiebt dich weiter, solange Budget übrig ist.
+
+## Ablauf
+
+1. **Plan:** `ld_begin` mit 2–6 Versionen; die erste ist die von `ld_begin` genannte
+   (v1 – oder höher, wenn im Repo schon `ld/v*`-Tags liegen und der Lauf weiterzählt). Dieselben
+   Versionen als Todos mit `todo_write` (falls verfügbar), eine Version pro Eintrag. Plan später
+   mit `ld_begin` anpassen, wenn sich durch Ergebnisse oder Feedback etwas ändert.
+2. **Erste Version:** der kleinste Ausschnitt, der schon *läuft* und etwas Sichtbares tut. Lieber
+   zu klein. Die erste Version baust du selbst, ohne Subagents.
+3. **Jede Version:**
+   1. bauen (Tests zuerst, wo es passt),
+   2. ausführen und testen – nur was läuft, wird geliefert,
+   3. Review (siehe unten),
+   4. `ld_publish` mit einer Zeile, was die Version kann, und einem `preview`-Kommando,
+      mit dem der Nutzer sie startet,
+   5. Todo abhaken, mit `ld_status` offenes Feedback ansehen, nächste Version planen.
+4. **Ende:** Ziel erreicht, Budget aufgebraucht oder `/ld stop` → letzte lauffähige Version
+   liefern (falls Änderungen offen sind), dann `ld_done` mit Fazit: was geliefert ist, was fehlt,
+   wie man die letzte Version startet.
+
+## Regeln
+
+- Liefern nur mit `ld_publish`. Nicht selbst committen oder taggen – das macht das Tool.
+- `ld/*`-Tags nie löschen, verschieben oder überschreiben, auch nicht aus früheren Läufen. Meldet
+  `ld_publish` einen Tag-Konflikt: `ld_status` aufrufen und den Nutzer fragen.
+- Nie eine kaputte Version liefern. Lieber weniger Umfang.
+- Feedback des Nutzers hat Vorrang vor dem ursprünglichen Plan. Passt es nicht in die
+  laufende Version, plane es für die nächste ein und sag das kurz.
+- Bei echten Entscheidungen, die nur der Nutzer treffen kann: kurz fragen (Frage am Ende
+  deiner Antwort, oder `ask_user_question`). Sonst nicht nachfragen, sondern sinnvoll entscheiden
+  und die Annahme in der Zusammenfassung nennen.
+- Kein Aufhören mitten in einer Version, solange Budget da ist.
+
+## Subagents (nur wenn das `subagent`-Tool da ist, also in herdr mit pier)
+
+- **Builder** ab der zweiten Version für unabhängige Teile (z. B. Backend/Frontend, Feature/Tests):
+  `subagent` mit `isolate: true`, `run_in_background: true`. Danach mit `subagent wait`
+  einsammeln, Branch `pier/<slug>` mit `git merge --no-ff` übernehmen, gesamt testen.
+- **Reviewer** vor jedem `ld_publish` ab der zweiten Version (bei der ersten optional):
+  ```
+  subagent spawn
+    description: "review-v<N>"
+    cwd: "<Repo-Pfad>"
+    run_in_background: true
+    prompt: "Du bist Reviewer. Ändere keine Dateien, committe nichts. Repo: <Repo-Pfad>.
+             Die neue Version ist noch nicht committet. Prüfe den Arbeitsstand gegen die letzte
+             Version: `git diff ld/v<N-1>` und `git status` (neue Dateien direkt lesen; bei der
+             ersten Version des Laufs: gegen den Ausgangs-Commit bzw. den ganzen Stand). Suche
+             Fehler, fehlende Tests und Abweichungen vom Ziel '<Ziel>'. Nutze den Skill
+             code-review, falls vorhanden. Antworte mit:
+             BLOCKER (muss vor Lieferung behoben werden), EMPFEHLUNGEN, URTEIL ok/nicht ok."
+  ```
+  **Kein `isolate` für den Reviewer:** ein isolierter Worktree entsteht vom letzten Commit und
+  sähe die unkommittete neue Version nicht. Danach `subagent wait`, Blocker beheben, dann liefern.
+  Empfehlungen in den Plan der nächsten Version.
+- Höchstens 3 Worker gleichzeitig. Wartest du auf Worker, nutze `subagent wait`, nicht
+  aufhören und nicht `sleep`.
+- Sagt der Nutzer ausdrücklich etwas anderes zu Subagents, gilt das.
+
+## Gute erste Versionen
+
+| Aufgabe | Erste Version |
+|---|---|
+| CLI-Tool | ein Befehl, der etwas Echtes tut, plus `--help` |
+| Web-App | eine Seite mit dem Kern-Feature, lokal startbar |
+| API | ein Endpoint mit Test |
+| Spiel | Spielfeld + eine Interaktion |
+| Daten-Skript | eine Eingabedatei → eine Ausgabe |

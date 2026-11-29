@@ -1,0 +1,185 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_BUDGET_MS, MAX_IDLE_CONTINUES, STATE_ENTRY, continueMessage, decideSettle, endsWithQuestion, formatDuration,
+  lastAssistantText, newRun, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
+  stateFromEntries, statusText, type SettleInput,
+} from '../src/core.ts';
+
+const T0 = 1_700_000_000_000;
+const MIN = 60_000;
+
+test('parseDuration', () => {
+  assert.equal(parseDuration('20m'), 20 * MIN);
+  assert.equal(parseDuration('20 min'), 20 * MIN);
+  assert.equal(parseDuration('1h30m'), 90 * MIN);
+  assert.equal(parseDuration('1.5h'), 90 * MIN);
+  assert.equal(parseDuration('90s'), 90_000);
+  assert.equal(parseDuration('45'), 45 * MIN);
+  assert.equal(parseDuration('bauen'), undefined);
+  assert.equal(parseDuration('20mx'), undefined);
+  assert.equal(parseDuration(''), undefined);
+  assert.equal(parseDuration('0m'), undefined);
+});
+
+test('formatDuration', () => {
+  assert.equal(formatDuration(20 * MIN), '20 Min');
+  assert.equal(formatDuration(90 * MIN), '1 Std 30 Min');
+  assert.equal(formatDuration(10_000), '<1 Min');
+  assert.equal(formatDuration(-5 * MIN), '0 Min');
+});
+
+test('parseCommand', () => {
+  assert.deepEqual(parseCommand(''), { kind: 'status' });
+  assert.deepEqual(parseCommand('status'), { kind: 'status' });
+  assert.deepEqual(parseCommand('stop'), { kind: 'stop' });
+  assert.deepEqual(parseCommand('versions'), { kind: 'versions', n: undefined });
+  assert.deepEqual(parseCommand('versions v2'), { kind: 'versions', n: 2 });
+  assert.deepEqual(parseCommand('budget 30m'), { kind: 'budget', ms: 30 * MIN, raw: '30m' });
+  assert.deepEqual(parseCommand('Todo-CLI in Python 30m'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: 30 * MIN });
+  assert.deepEqual(parseCommand('Todo-CLI in Python'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: DEFAULT_BUDGET_MS });
+  // a single word that looks like a number stays the goal
+  assert.deepEqual(parseCommand('2048'), { kind: 'start', goal: '2048', budgetMs: DEFAULT_BUDGET_MS });
+});
+
+test('nextVersion and remaining budget', () => {
+  const s = newRun('x', 20 * MIN, T0);
+  assert.equal(nextVersion(s), 1);
+  s.versions.push({ n: 1, tag: 'ld/v1', summary: 'a', commit: 'c', at: T0, feedbackIncluded: 0 });
+  s.versions.push({ n: 2, tag: 'ld/v2', summary: 'b', commit: 'd', at: T0, feedbackIncluded: 0 });
+  assert.equal(nextVersion(s), 3);
+  assert.equal(remainingMs(s, T0 + 5 * MIN), 15 * MIN);
+});
+
+test('nextVersion continues after versions already tagged in the repo', () => {
+  const s = newRun('x', 20 * MIN, T0, [], 3);
+  assert.equal(s.firstVersion, 3);
+  assert.equal(nextVersion(s), 3);
+  assert.match(promptSection(s, T0), /Nächste: v3/);
+  assert.match(continueMessage(s, T0 + MIN), /bring v3 so klein wie möglich/);
+  s.versions.push({ n: 3, tag: 'ld/v3', summary: 'a', commit: 'c', at: T0, feedbackIncluded: 0 });
+  assert.equal(nextVersion(s), 4);
+  assert.match(continueMessage(s, T0 + MIN), /Zuletzt geliefert: v3/);
+});
+
+test('endsWithQuestion', () => {
+  assert.equal(endsWithQuestion('Soll ich die DB nehmen?'), true);
+  assert.equal(endsWithQuestion('Fertig.\n\nWelche Variante möchtest du? '), true);
+  assert.equal(endsWithQuestion('**Passt das?**'), true);
+  assert.equal(endsWithQuestion('v1 ist geliefert.'), false);
+  assert.equal(endsWithQuestion('Ist das ok? Ich mache weiter.'), false);
+  assert.equal(endsWithQuestion(''), false);
+});
+
+function input(over: Partial<SettleInput> = {}): SettleInput {
+  return {
+    state: newRun('Todo-CLI', 20 * MIN, T0),
+    now: T0 + MIN,
+    outcome: 'completed',
+    alreadyContinuing: false,
+    activitySinceContinue: true,
+    idleContinues: 0,
+    lastAssistantText: 'v1 ist fertig.',
+    ...over,
+  };
+}
+
+test('decideSettle: continue while budget remains', () => {
+  const d = decideSettle(input());
+  assert.equal(d.action, 'continue');
+  assert.match((d as { message: string }).message, /Restbudget 19 Min/);
+  assert.match((d as { message: string }).message, /v1 so klein wie möglich/);
+});
+
+test('decideSettle: no run, aborted, error, other extension', () => {
+  assert.equal(decideSettle(input({ state: undefined })).action, 'none');
+  assert.equal(decideSettle(input({ outcome: 'aborted' })).action, 'none');
+  assert.equal(decideSettle(input({ outcome: 'error' })).action, 'none');
+  assert.equal(decideSettle(input({ alreadyContinuing: true })).action, 'none');
+  const done = newRun('x', 20 * MIN, T0);
+  done.done = true;
+  assert.equal(decideSettle(input({ state: done })).action, 'none');
+});
+
+test('decideSettle: question to the user is respected', () => {
+  assert.equal(decideSettle(input({ lastAssistantText: 'Welche Datenbank soll ich nehmen?' })).action, 'none');
+});
+
+test('decideSettle: budget over → one wrap-up, then nothing', () => {
+  const s = newRun('x', 10 * MIN, T0);
+  const d = decideSettle(input({ state: s, now: T0 + 11 * MIN }));
+  assert.equal(d.action, 'wrapup');
+  assert.match((d as { message: string }).message, /aufgebraucht/);
+  s.wrapupSent = true;
+  assert.equal(decideSettle(input({ state: s, now: T0 + 11 * MIN })).action, 'none');
+});
+
+test('decideSettle: stop request → wrap-up even if budget remains, even after a question', () => {
+  const s = newRun('x', 60 * MIN, T0);
+  s.stopRequested = true;
+  const d = decideSettle(input({ state: s, lastAssistantText: 'Weiter?' }));
+  assert.equal(d.action, 'wrapup');
+  assert.match((d as { message: string }).message, /\/ld stop/);
+});
+
+test('decideSettle: idle loop guard pauses', () => {
+  assert.equal(decideSettle(input({ activitySinceContinue: false, idleContinues: MAX_IDLE_CONTINUES })).action, 'pause');
+  assert.equal(decideSettle(input({ activitySinceContinue: false, idleContinues: MAX_IDLE_CONTINUES - 1 })).action, 'continue');
+  assert.equal(decideSettle(input({ activitySinceContinue: true, idleContinues: 99 })).action, 'continue');
+});
+
+test('continue message mentions open feedback and last version', () => {
+  const s = newRun('x', 20 * MIN, T0);
+  s.versions.push({ n: 1, tag: 'ld/v1', summary: 'Grundgerüst', commit: 'abc', at: T0, feedbackIncluded: 0 });
+  s.feedback.push({ at: T0, text: 'Bitte mit Farben' });
+  const d = decideSettle(input({ state: s }));
+  const msg = (d as { message: string }).message;
+  assert.match(msg, /v1 – Grundgerüst/);
+  assert.match(msg, /1 offene\(s\) Feedback/);
+});
+
+test('promptSection and statusText', () => {
+  const s = newRun('Todo-CLI', 20 * MIN, T0, ['v1 add/list', 'v2 done']);
+  const p = promptSection(s, T0);
+  assert.match(p, /Ziel: Todo-CLI/);
+  assert.match(p, /Nächste: v1/);
+  const st = statusText(s, T0 + 5 * MIN);
+  assert.match(st, /Restbudget: 15 Min von 20 Min/);
+  assert.match(st, /1\. v1 add\/list/);
+  assert.match(statusText(undefined, T0), /Kein Live-Delivery-Lauf/);
+});
+
+test('stateFromEntries takes the latest state entry and clones it', () => {
+  const a = newRun('a', MIN, T0);
+  const b = newRun('b', MIN, T0);
+  const entries = [
+    { type: 'message' },
+    { type: 'custom', customType: STATE_ENTRY, data: a },
+    { type: 'custom', customType: 'other', data: {} },
+    { type: 'custom', customType: STATE_ENTRY, data: b },
+    { type: 'message' },
+  ];
+  const s = stateFromEntries(entries);
+  assert.equal(s?.goal, 'b');
+  assert.notEqual(s, b);
+  assert.equal(stateFromEntries([]), undefined);
+  assert.equal(stateFromEntries([{ type: 'custom', customType: STATE_ENTRY, data: null }]), undefined);
+});
+
+test('stateFromEntries defaults firstVersion for states persisted before it existed', () => {
+  const old = { ...newRun('a', MIN, T0) } as Record<string, unknown>;
+  delete old.firstVersion;
+  const s = stateFromEntries([{ type: 'custom', customType: STATE_ENTRY, data: old }]);
+  assert.equal(s?.firstVersion, 1);
+  assert.equal(nextVersion(s!), 1);
+});
+
+test('lastAssistantText', () => {
+  assert.equal(lastAssistantText(undefined), '');
+  assert.equal(lastAssistantText([
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: [{ type: 'thinking', thinking: 'x' }, { type: 'text', text: 'Frage?' }] },
+    { role: 'toolResult', content: [] },
+  ]), 'Frage?');
+  assert.equal(lastAssistantText([{ role: 'assistant', content: 'plain' }]), 'plain');
+});

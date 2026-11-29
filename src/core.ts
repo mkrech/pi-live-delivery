@@ -1,0 +1,272 @@
+/**
+ * Pure core of pi-live-delivery: run state, budget arithmetic, settle decisions and prompt text.
+ * No pi or git imports here, so every rule is unit-testable with plain values.
+ */
+
+export const STATE_ENTRY = 'ld.state';
+export const CONTINUE_MESSAGE = 'ld.continue';
+export const STOP_MESSAGE = 'ld.stop';
+/** Wrap-up steered into a running agent when the budget runs out mid-work. */
+export const WRAPUP_MESSAGE = 'ld.wrapup';
+export const DEFAULT_BUDGET_MS = 20 * 60_000;
+/** Auto-continues in a row without any tool activity before the loop pauses itself. */
+export const MAX_IDLE_CONTINUES = 2;
+
+export interface Version {
+  n: number;
+  tag: string;
+  summary: string;
+  commit: string;
+  at: number;
+  preview?: string;
+  diffstat?: string;
+  feedbackIncluded: number;
+}
+
+export interface Feedback {
+  at: number;
+  text: string;
+  /** Version number the feedback went into; undefined while open. */
+  version?: number;
+}
+
+export interface RunState {
+  id: string;
+  goal: string;
+  plan: string[];
+  budgetMs: number;
+  startedAt: number;
+  /** First version number of this run; >1 when the repo already has ld/v* tags. */
+  firstVersion: number;
+  /** HEAD when the run started; diff base for the run's first version. */
+  baseCommit?: string;
+  versions: Version[];
+  feedback: Feedback[];
+  /** /ld stop was requested: one wrap-up turn, then the run ends. */
+  stopRequested: boolean;
+  /** The wrap-up continuation (budget over or stop) was already sent. */
+  wrapupSent: boolean;
+  /** ld_done was called or the run was closed. */
+  done: boolean;
+  fazit?: string;
+  endedAt?: number;
+}
+
+export function newRun(goal: string, budgetMs: number, now: number, plan: string[] = [], firstVersion = 1, baseCommit?: string): RunState {
+  return {
+    id: `ld-${now.toString(36)}`,
+    goal: goal.trim(),
+    plan,
+    budgetMs,
+    startedAt: now,
+    firstVersion,
+    ...(baseCommit ? { baseCommit } : {}),
+    versions: [],
+    feedback: [],
+    stopRequested: false,
+    wrapupSent: false,
+    done: false,
+  };
+}
+
+export function isActive(s: RunState | undefined): s is RunState {
+  return !!s && !s.done;
+}
+
+/** "20m", "1h30m", "90s", "45" (minutes), "1.5h". Returns ms or undefined. */
+export function parseDuration(input: string): number | undefined {
+  const text = input.trim().toLowerCase();
+  if (!text) return undefined;
+  if (/^\d+(\.\d+)?$/.test(text)) return Math.round(Number(text) * 60_000);
+  const re = /(\d+(?:\.\d+)?)\s*(h|min|m|sec|s)/g;
+  let total = 0;
+  let consumed = '';
+  for (const m of text.matchAll(re)) {
+    const value = Number(m[1]);
+    const unit = m[2];
+    total += unit === 'h' ? value * 3_600_000 : unit === 's' || unit === 'sec' ? value * 1000 : value * 60_000;
+    consumed += m[0];
+  }
+  if (!consumed || consumed.replace(/\s/g, '') !== text.replace(/\s/g, '')) return undefined;
+  return total > 0 ? Math.round(total) : undefined;
+}
+
+export function formatDuration(ms: number): string {
+  const totalMin = Math.max(0, Math.round(ms / 60_000));
+  if (ms > 0 && totalMin === 0) return '<1 Min';
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return h > 0 ? `${h} Std ${m} Min` : `${m} Min`;
+}
+
+export function remainingMs(s: RunState, now: number): number {
+  return s.startedAt + s.budgetMs - now;
+}
+
+export function budgetOver(s: RunState, now: number): boolean {
+  return remainingMs(s, now) <= 0;
+}
+
+export function nextVersion(s: RunState): number {
+  return s.versions.length === 0 ? s.firstVersion : Math.max(...s.versions.map((v) => v.n)) + 1;
+}
+
+export function openFeedback(s: RunState): Feedback[] {
+  return s.feedback.filter((f) => f.version === undefined);
+}
+
+/** Parse `/ld` arguments into a command. The last word may be a budget ("Todo-CLI bauen 30m"). */
+export type LdCommand =
+  | { kind: 'status' }
+  | { kind: 'stop' }
+  | { kind: 'versions'; n?: number }
+  | { kind: 'budget'; ms?: number; raw: string }
+  | { kind: 'start'; goal: string; budgetMs: number }
+  | { kind: 'help' };
+
+export function parseCommand(args: string): LdCommand {
+  const text = args.trim();
+  if (!text || text === 'status') return { kind: 'status' };
+  if (text === 'help' || text === '?') return { kind: 'help' };
+  if (text === 'stop') return { kind: 'stop' };
+  const versions = /^versions?(?:\s+v?(\d+))?$/i.exec(text);
+  if (versions) return { kind: 'versions', n: versions[1] ? Number(versions[1]) : undefined };
+  const budget = /^budget\s+(.+)$/i.exec(text);
+  if (budget) return { kind: 'budget', ms: parseDuration(budget[1]), raw: budget[1] };
+  const words = text.split(/\s+/);
+  const last = words.length > 1 ? parseDuration(words[words.length - 1]) : undefined;
+  if (last !== undefined) return { kind: 'start', goal: words.slice(0, -1).join(' '), budgetMs: last };
+  return { kind: 'start', goal: text, budgetMs: DEFAULT_BUDGET_MS };
+}
+
+export interface SettleInput {
+  state: RunState | undefined;
+  now: number;
+  outcome: 'completed' | 'aborted' | 'error';
+  /** Another extension already requested a continuation at this boundary. */
+  alreadyContinuing: boolean;
+  /** Tool calls ran since the previous auto-continue. */
+  activitySinceContinue: boolean;
+  idleContinues: number;
+  /** Last assistant text of the run (to detect a question to the user). */
+  lastAssistantText: string;
+}
+
+export type SettleDecision =
+  | { action: 'none'; reason: string }
+  | { action: 'continue'; message: string }
+  | { action: 'wrapup'; message: string }
+  | { action: 'pause'; reason: string };
+
+/** True when the agent ended its turn by asking the user something. */
+export function endsWithQuestion(text: string): boolean {
+  const tail = text.trim().split('\n').filter((l) => l.trim()).pop() ?? '';
+  return /\?\s*[*_`)"'»]*$/.test(tail.trim());
+}
+
+export function decideSettle(i: SettleInput): SettleDecision {
+  const s = i.state;
+  if (!isActive(s)) return { action: 'none', reason: 'no active run' };
+  if (i.outcome !== 'completed') return { action: 'none', reason: `run ${i.outcome}` };
+  if (i.alreadyContinuing) return { action: 'none', reason: 'another extension continues' };
+  if (s.stopRequested || budgetOver(s, i.now)) {
+    if (s.wrapupSent) return { action: 'none', reason: 'wrap-up already sent' };
+    return { action: 'wrapup', message: wrapupMessage(s, i.now) };
+  }
+  if (endsWithQuestion(i.lastAssistantText)) return { action: 'none', reason: 'waiting for the user' };
+  if (!i.activitySinceContinue && i.idleContinues >= MAX_IDLE_CONTINUES) {
+    return { action: 'pause', reason: `no tool activity after ${i.idleContinues} auto-continues` };
+  }
+  return { action: 'continue', message: continueMessage(s, i.now) };
+}
+
+export function continueMessage(s: RunState, now: number): string {
+  const open = openFeedback(s).length;
+  const last = s.versions.at(-1);
+  return [
+    `[live-delivery] Restbudget ${formatDuration(remainingMs(s, now))}.`,
+    last ? `Zuletzt geliefert: v${last.n} – ${last.summary}.` : `Noch keine Version geliefert: bring v${nextVersion(s)} so klein wie möglich zum Laufen und liefere sie mit ld_publish.`,
+    open > 0 ? `${open} offene(s) Feedback – sieh es mit ld_status an und berücksichtige es in der nächsten Version.` : '',
+    'Plane die nächste Version anhand der echten Ergebnisse, baue, prüfe und liefere sie mit ld_publish.',
+    'Laufen Worker im Hintergrund, nutze `subagent wait` statt aufzuhören. Ist das Ziel vollständig erreicht, rufe ld_done auf.',
+  ].filter(Boolean).join(' ');
+}
+
+export function wrapupMessage(s: RunState, now: number): string {
+  const why = s.stopRequested ? 'Der Nutzer hat /ld stop ausgelöst.' : `Das Budget (${formatDuration(s.budgetMs)}) ist aufgebraucht.`;
+  void now;
+  return [
+    `[live-delivery] ${why}`,
+    'Beginne nichts Neues. Bring den aktuellen Stand in einen lauffähigen Zustand,',
+    'liefere ihn mit ld_publish, falls es seit der letzten Version Änderungen gibt, und rufe dann ld_done mit einem kurzen Fazit auf.',
+    'Bring vorher die Todos auf den Stand (todo_write, falls verfügbar): gelieferte Versionen abhaken, nicht mehr geschaffte entfernen oder als offen im Fazit nennen.',
+  ].join(' ');
+}
+
+/** System-prompt section while a run is active. Budget is rounded to minutes to keep it stable. */
+export function promptSection(s: RunState, now: number): string {
+  const lines = [
+    '## Live-Delivery-Lauf (aktiv)',
+    `Ziel: ${s.goal}`,
+    `Budget: ${formatDuration(s.budgetMs)}, verbleibend ca. ${formatDuration(remainingMs(s, now))}.`,
+    `Gelieferte Versionen: ${s.versions.length === 0 ? 'keine' : s.versions.map((v) => `v${v.n}`).join(', ')}. Nächste: v${nextVersion(s)}.`,
+    `Offenes Feedback: ${openFeedback(s).length}.`,
+    'Arbeitsweise (Details im Skill `live-delivery`):',
+    `- Die erste Version (v${s.firstVersion}) so klein wie möglich, aber lauffähig. Jede weitere Version auf Basis der echten Ergebnisse und des Feedbacks.`,
+    '- Versionsplan als Todos (todo_write), eine Version pro Eintrag.',
+    '- Jede Version: bauen, testen, vor ld_publish einen Reviewer-Subagent den Diff prüfen lassen (sofern subagent verfügbar). Reviewer ohne `isolate`, mit `cwd` im Repo: die neue Version liegt noch unkommittet im Arbeitsstand.',
+    '- Liefern nur mit ld_publish (commit + tag). Nicht selbst committen oder taggen, ld/*-Tags nie löschen oder verschieben.',
+    '- Unabhängige Teile ab v2 parallel mit `subagent` und `isolate: true`, höchstens 3 Worker gleichzeitig.',
+    '- Am Ende oder wenn das Ziel erreicht ist: ld_done.',
+  ];
+  if (s.stopRequested) lines.push('- STOPP angefordert: nichts Neues beginnen, abschließen.');
+  return lines.join('\n');
+}
+
+export function statusText(s: RunState | undefined, now: number): string {
+  if (!s) return 'Kein Live-Delivery-Lauf. Starten mit `/ld <aufgabe> [20m]`.';
+  const head = s.done
+    ? `Lauf beendet: ${s.goal}${s.fazit ? `\nFazit: ${s.fazit}` : ''}`
+    : `Lauf aktiv: ${s.goal}\nRestbudget: ${formatDuration(remainingMs(s, now))} von ${formatDuration(s.budgetMs)}${s.stopRequested ? ' (Stopp angefordert)' : ''}`;
+  const plan = s.plan.length ? `\nPlan:\n${s.plan.map((p, i) => `  ${i + 1}. ${p}`).join('\n')}` : '';
+  const versions = s.versions.length
+    ? `\nVersionen:\n${s.versions.map((v) => `  v${v.n} (${v.tag}, ${v.commit.slice(0, 7)}): ${v.summary}${v.preview ? `\n     Vorschau: ${v.preview}` : ''}`).join('\n')}`
+    : '\nVersionen: noch keine';
+  const open = openFeedback(s);
+  const fb = open.length ? `\nOffenes Feedback:\n${open.map((f) => `  - ${f.text}`).join('\n')}` : '\nOffenes Feedback: keins';
+  return head + plan + versions + fb;
+}
+
+/** Latest persisted state on the session branch (custom entries written with appendEntry). */
+export function stateFromEntries(entries: readonly unknown[]): RunState | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i] as { type?: string; customType?: string; data?: unknown } | null;
+    if (e && e.type === 'custom' && e.customType === STATE_ENTRY) {
+      const data = e.data as RunState | null | undefined;
+      if (!data || typeof data !== 'object' || typeof data.goal !== 'string') return undefined;
+      const s = structuredClone(data);
+      // Runs persisted before firstVersion existed always started at v1.
+      if (typeof s.firstVersion !== 'number') s.firstVersion = 1;
+      return s;
+    }
+  }
+  return undefined;
+}
+
+/** Text of the last assistant message in a list of agent/LLM messages. */
+export function lastAssistantText(messages: readonly unknown[] | undefined): string {
+  if (!messages) return '';
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i] as { role?: string; content?: unknown } | null;
+    if (!m || m.role !== 'assistant') continue;
+    if (typeof m.content === 'string') return m.content;
+    if (Array.isArray(m.content)) {
+      return m.content
+        .filter((c: { type?: string }) => c && c.type === 'text')
+        .map((c: { text?: string }) => c.text ?? '')
+        .join('\n');
+    }
+    return '';
+  }
+  return '';
+}

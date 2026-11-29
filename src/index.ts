@@ -1,0 +1,472 @@
+/**
+ * pi-live-delivery: deliver a long task as runnable, tagged versions within a time budget.
+ *
+ * - `/ld <aufgabe> [20m]` starts a run (checks git), `/ld status|stop|budget|versions` steer it.
+ * - Tools: ld_begin, ld_publish, ld_status, ld_done.
+ * - `agent_before_settle` keeps the agent going while budget remains and asks for a wrap-up when it
+ *   is over or /ld stop was requested. It never overrides another extension's continuation, an
+ *   aborted run, or a turn that ended with a question to the user.
+ * - State is persisted as session custom entries (survives /resume) and mirrored to .ld/state.json.
+ * - Inside pier worker terminals (PI_HERDR_SUBAGENT=1) the extension stays completely passive.
+ */
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Type } from 'typebox';
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import {
+  CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
+  lastAssistantText, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
+  remainingMs, stateFromEntries, statusText, wrapupMessage, type RunState,
+} from './core.ts';
+import { checkRepo, commitAll, excludeStateDir, headCommit, initRepo, listVersionTags, publishVersion, worktreeFor, type ExecLike } from './git.ts';
+
+const STATUS_KEY = 'live-delivery';
+
+const HELP = [
+  'Live-Delivery – Befehle:',
+  '  /ld <aufgabe> [20m]   Lauf starten (Budget optional, Standard 20 Min)',
+  '  /ld status            Restbudget, Plan, Versionen, offenes Feedback',
+  '  /ld budget 30m        Gesamtbudget ändern',
+  '  /ld stop              Abschluss anfordern (letzte Version, dann ld_done)',
+  '  /ld versions [n]      Versionen auflisten / v<n> als Worktree auschecken',
+].join('\n');
+
+const fsAdapter = {
+  appendIfMissing(path: string, line: string) {
+    const cur = existsSync(path) ? readFileSync(path, 'utf8') : '';
+    if (cur.split('\n').includes(line)) return;
+    appendFileSync(path, (cur && !cur.endsWith('\n') ? '\n' : '') + line + '\n');
+  },
+};
+
+function text(t: string, details: Record<string, unknown> = {}) {
+  return { content: [{ type: 'text' as const, text: t }], details };
+}
+
+export default function liveDelivery(pi: ExtensionAPI): void {
+  // Workers spawned by pier are delegated sub-tasks: they must not get their own run loop.
+  if (process.env.PI_HERDR_SUBAGENT === '1') return;
+
+  let state: RunState | undefined;
+  let root: string | undefined;
+  let lastCtx: ExtensionContext | undefined;
+  let activitySinceContinue = true;
+  let idleContinues = 0;
+  let ticker: ReturnType<typeof setInterval> | undefined;
+
+  const exec: ExecLike = (command, args, options) => pi.exec(command, args, options);
+
+  function now(): number {
+    return Date.now();
+  }
+
+  function mirror(): void {
+    if (!state) return;
+    const base = root ?? lastCtx?.cwd;
+    if (!base) return;
+    try {
+      const dir = join(base, '.ld');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'state.json'), JSON.stringify(state, null, 2) + '\n');
+    } catch {
+      /* the mirror is a convenience; session entries stay authoritative */
+    }
+  }
+
+  function persist(): void {
+    if (!state) return;
+    pi.appendEntry(STATE_ENTRY, state);
+    mirror();
+  }
+
+  function updateStatus(ctx: ExtensionContext | undefined = lastCtx): void {
+    if (!ctx?.hasUI) return;
+    try {
+      if (isActive(state)) {
+        const v = state.versions.length ? `v${state.versions.at(-1)!.n}` : 'noch keine Version';
+        const rest = remainingMs(state, now());
+        const budget = rest > 0 ? `${formatDuration(rest)} übrig` : 'Budget um';
+        ctx.ui.setStatus(STATUS_KEY, `LD · ${v} · ${budget}${state.stopRequested ? ' · Stopp' : ''}`);
+      } else {
+        ctx.ui.setStatus(STATUS_KEY, undefined);
+      }
+    } catch {
+      /* status line is optional */
+    }
+  }
+
+  /**
+   * Budget over while the agent is still working: steer the wrap-up into the running agent once.
+   * agent_before_settle only fires when the agent stops by itself, so without this a model that
+   * keeps working would run past the budget. While idle (e.g. waiting for the user) nothing is
+   * sent; the next settle then sends the wrap-up as usual.
+   */
+  function enforceBudget(ctx: ExtensionContext | undefined = lastCtx): void {
+    if (!isActive(state) || state.wrapupSent || !budgetOver(state, now())) return;
+    try {
+      if (!ctx || ctx.isIdle()) return;
+    } catch {
+      return;
+    }
+    state.wrapupSent = true;
+    persist();
+    updateStatus(ctx);
+    pi.sendMessage({ customType: WRAPUP_MESSAGE, content: wrapupMessage(state, now()), display: true }, { deliverAs: 'steer' });
+  }
+
+  function startTicker(): void {
+    if (ticker) return;
+    ticker = setInterval(() => {
+      updateStatus();
+      enforceBudget();
+    }, 30_000);
+    ticker.unref?.();
+  }
+
+  function stopTicker(): void {
+    if (ticker) clearInterval(ticker);
+    ticker = undefined;
+  }
+
+  function rebuild(ctx: ExtensionContext): void {
+    lastCtx = ctx;
+    try {
+      state = stateFromEntries(ctx.sessionManager.getBranch());
+    } catch {
+      state = undefined;
+    }
+    activitySinceContinue = true;
+    idleContinues = 0;
+    if (isActive(state)) startTicker();
+    updateStatus(ctx);
+  }
+
+  async function ensureRoot(cwd: string): Promise<string | undefined> {
+    const r = await checkRepo(exec, cwd);
+    if (r.isRepo && r.root) {
+      root = r.root;
+      await excludeStateDir(exec, r.root, fsAdapter);
+    }
+    return r.root;
+  }
+
+  function endRun(fazit: string | undefined): void {
+    if (!state) return;
+    state.done = true;
+    state.fazit = fazit;
+    state.endedAt = now();
+    persist();
+    stopTicker();
+    updateStatus();
+  }
+
+  // ── lifecycle ──────────────────────────────────────────────────────────────
+
+  pi.on('session_start', (_event, ctx) => rebuild(ctx));
+  pi.on('session_tree', (_event, ctx) => rebuild(ctx));
+  pi.on('session_shutdown', () => stopTicker());
+
+  pi.on('before_agent_start', (event, ctx) => {
+    lastCtx = ctx;
+    updateStatus(ctx);
+    if (!isActive(state)) return;
+    return { systemPrompt: `${event.systemPrompt}\n\n${promptSection(state, now())}` };
+  });
+
+  pi.on('input', (event, ctx) => {
+    lastCtx = ctx;
+    if (!isActive(state) || event.source !== 'interactive') return { action: 'continue' };
+    const t = event.text.trim();
+    if (!t || t.startsWith('/')) return { action: 'continue' };
+    state.feedback.push({ at: now(), text: t });
+    idleContinues = 0;
+    activitySinceContinue = true;
+    persist();
+    return { action: 'continue' };
+  });
+
+  pi.on('tool_execution_end', (_event, ctx) => {
+    lastCtx = ctx;
+    activitySinceContinue = true;
+    enforceBudget(ctx);
+  });
+
+  pi.on('agent_before_settle', (event, ctx) => {
+    lastCtx = ctx;
+    const decision = decideSettle({
+      state,
+      now: now(),
+      outcome: event.outcome,
+      alreadyContinuing: event.continue === true,
+      activitySinceContinue,
+      idleContinues,
+      lastAssistantText: lastAssistantText(event.context?.llmMessages ?? event.context?.contextMessages),
+    });
+    if (decision.action === 'none') return;
+    if (decision.action === 'pause') {
+      if (ctx.hasUI) ctx.ui.notify('live-delivery: Auto-Weiter pausiert – keine Tool-Aktivität mehr. Schreib eine Nachricht, um weiterzumachen, oder /ld stop.', 'warning');
+      return;
+    }
+    if (decision.action === 'wrapup' && state) state.wrapupSent = true;
+    idleContinues = activitySinceContinue ? 0 : idleContinues + 1;
+    activitySinceContinue = false;
+    updateStatus(ctx);
+    mirror();
+    return {
+      entries: [
+        ...event.entries,
+        ...(state ? [{ type: 'custom' as const, customType: STATE_ENTRY, data: structuredClone(state) }] : []),
+        { type: 'custom_message' as const, customType: CONTINUE_MESSAGE, content: decision.message, display: true },
+      ],
+      continue: true,
+    };
+  });
+
+  pi.on('agent_settled', (_event, ctx) => {
+    lastCtx = ctx;
+    // The wrap-up turn ran and the agent stopped without ld_done: close the run anyway.
+    if (isActive(state) && state.wrapupSent) {
+      endRun(state.fazit ?? 'automatisch beendet (Budget/Stopp)');
+      if (ctx.hasUI) ctx.ui.notify(`live-delivery: Lauf beendet. ${state?.versions.length ?? 0} Version(en) geliefert.`, 'info');
+      return;
+    }
+    updateStatus(ctx);
+  });
+
+  // ── tools ──────────────────────────────────────────────────────────────────
+
+  pi.registerTool({
+    name: 'ld_begin',
+    label: 'Live-Delivery: Plan',
+    description:
+      'Start or re-plan a live-delivery run: record the goal and the version plan (v1 smallest runnable slice first). '
+      + 'If /ld already started a run, call it with the plan only. Re-call it whenever the plan changes.',
+    promptSnippet: 'ld_begin: record goal and version plan of a live-delivery run',
+    parameters: Type.Object({
+      plan: Type.Array(Type.String(), { description: 'Planned versions in order, one short line each ("v1: …")' }),
+      goal: Type.Optional(Type.String({ description: 'Overall goal; required if no run is active' })),
+      budget: Type.Optional(Type.String({ description: 'Time budget like "20m" or "1h" (only for a new run)' })),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      lastCtx = ctx;
+      let highestExisting = 0;
+      if (!isActive(state)) {
+        if (!params.goal) throw new Error('Kein aktiver Lauf: gib goal an (oder der Nutzer startet mit /ld).');
+        const ms = params.budget ? parseDuration(params.budget) : DEFAULT_BUDGET_MS;
+        if (!ms) throw new Error(`Budget "${params.budget}" nicht lesbar (Beispiele: 20m, 1h30m).`);
+        const r0 = await ensureRoot(ctx.cwd);
+        const used = r0 ? await listVersionTags(exec, r0) : [];
+        highestExisting = used.length ? Math.max(...used) : 0;
+        const base = r0 ? await headCommit(exec, r0) : undefined;
+        state = newRun(params.goal, ms, now(), params.plan, highestExisting + 1, base);
+        startTicker();
+      } else {
+        state.plan = params.plan;
+        if (params.goal) state.goal = params.goal.trim();
+      }
+      const r = root ?? (await ensureRoot(ctx.cwd));
+      persist();
+      updateStatus(ctx);
+      const gitNote = r ? '' : '\nWARNUNG: kein git-Repo. ld_publish braucht git – frag den Nutzer, ob du `git init` und einen ersten Commit machen sollst.';
+      const numbering = highestExisting > 0
+        ? `\nDas Repo hat schon Versionen bis v${highestExisting}; dieser Lauf startet bei v${state.firstVersion}, alte Tags bleiben unangetastet.`
+        : '';
+      return text(`Plan gespeichert (${state.plan.length} Versionen). Restbudget ${formatDuration(remainingMs(state, now()))}. Nächste: v${nextVersion(state)}.${numbering}${gitNote}`, { plan: state.plan });
+    },
+  });
+
+  pi.registerTool({
+    name: 'ld_publish',
+    label: 'Live-Delivery: Version liefern',
+    description:
+      'Deliver the current working state as the next version: commits all changes and creates the git tag ld/v<n>. '
+      + 'Only call it when this state runs and was checked (tests, review). Open user feedback is marked as included.',
+    promptSnippet: 'ld_publish: commit + tag the next runnable version',
+    parameters: Type.Object({
+      summary: Type.String({ description: 'One line: what this version can do / what changed' }),
+      preview: Type.Optional(Type.String({ description: 'Command to run or open this version, e.g. "python todo.py --help" or "npm run dev"' })),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      lastCtx = ctx;
+      if (!isActive(state)) throw new Error('Kein aktiver Live-Delivery-Lauf (starten mit /ld oder ld_begin).');
+      const r = root ?? (await ensureRoot(ctx.cwd));
+      if (!r) throw new Error('Kein git-Repo – ld_publish braucht git. Frag den Nutzer nach `git init`.');
+      const n = nextVersion(state);
+      // Diff against the previous version of this run, else against where the run started.
+      const base = state.versions.at(-1)?.tag ?? state.baseCommit;
+      const res = await publishVersion(exec, r, n, params.summary.trim(), base);
+      if (!res.ok) throw new Error(`Veröffentlichen fehlgeschlagen: ${res.error}`);
+      const open = openFeedback(state);
+      for (const f of open) f.version = n;
+      state.versions.push({
+        n, tag: res.tag!, summary: params.summary.trim(), commit: res.commit!, at: now(),
+        preview: params.preview?.trim() || undefined, diffstat: res.diffstat, feedbackIncluded: open.length,
+      });
+      persist();
+      updateStatus(ctx);
+      const rest = remainingMs(state, now());
+      return text(
+        `v${n} geliefert: ${res.tag} (${res.commit!.slice(0, 7)}${res.committed ? '' : ', ohne neue Änderungen'}). ${res.diffstat}.`
+        + `${open.length ? ` ${open.length} Feedback als erledigt markiert.` : ''}`
+        + ` Restbudget ${formatDuration(rest)}.`
+        + (rest > 0 && !state.stopRequested ? ' Plane jetzt die nächste Version.' : ' Rufe jetzt ld_done auf.'),
+        { version: n, tag: res.tag, commit: res.commit },
+      );
+    },
+  });
+
+  pi.registerTool({
+    name: 'ld_status',
+    label: 'Live-Delivery: Status',
+    description: 'Show the live-delivery run: remaining budget, plan, delivered versions and open user feedback.',
+    promptSnippet: 'ld_status: remaining budget, versions, open feedback',
+    parameters: Type.Object({}),
+    async execute(_id, _params, _signal, _onUpdate, ctx) {
+      lastCtx = ctx;
+      return text(statusText(state, now()));
+    },
+  });
+
+  pi.registerTool({
+    name: 'ld_done',
+    label: 'Live-Delivery: Abschluss',
+    description: 'Finish the live-delivery run (goal reached, budget over, or stop requested). Give a short conclusion.',
+    promptSnippet: 'ld_done: finish the live-delivery run',
+    parameters: Type.Object({
+      fazit: Type.String({ description: 'What was delivered, what is open, how to run the last version' }),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      lastCtx = ctx;
+      if (!isActive(state)) throw new Error('Kein aktiver Live-Delivery-Lauf.');
+      const s = state;
+      endRun(params.fazit.trim());
+      return text(`Lauf beendet nach ${formatDuration(now() - s.startedAt)} mit ${s.versions.length} Version(en).`);
+    },
+  });
+
+  // ── command ────────────────────────────────────────────────────────────────
+
+  pi.registerCommand('ld', {
+    description: 'Live-Delivery: /ld <aufgabe> [20m] | status | stop | budget <dauer> | versions [n]',
+    getArgumentCompletions: (prefix) =>
+      ['status', 'stop', 'budget ', 'versions', 'help']
+        .filter((c) => c.startsWith(prefix))
+        .map((c) => ({ value: c, label: c.trim() })),
+    async handler(args, ctx) {
+      lastCtx = ctx;
+      const say = (msg: string, level: 'info' | 'warning' | 'error' = 'info') => {
+        if (ctx.hasUI) ctx.ui.notify(msg, level);
+        else console.log(msg);
+      };
+      const cmd = parseCommand(args);
+
+      if (cmd.kind === 'help') return say(HELP);
+      if (cmd.kind === 'status') return say(statusText(state, now()));
+
+      if (cmd.kind === 'budget') {
+        if (!isActive(state)) return say('Kein aktiver Lauf.', 'warning');
+        if (!cmd.ms) return say(`Budget "${cmd.raw}" nicht lesbar (Beispiele: 20m, 1h30m).`, 'error');
+        state.budgetMs = cmd.ms;
+        if (remainingMs(state, now()) > 0) state.wrapupSent = false;
+        persist();
+        updateStatus(ctx);
+        return say(`Budget jetzt ${formatDuration(cmd.ms)}, übrig ${formatDuration(remainingMs(state, now()))}.`);
+      }
+
+      if (cmd.kind === 'stop') {
+        if (!isActive(state)) return say('Kein aktiver Lauf.', 'warning');
+        state.stopRequested = true;
+        state.wrapupSent = true;
+        persist();
+        updateStatus(ctx);
+        const message = { customType: STOP_MESSAGE, content: wrapupMessage(state, now()), display: true };
+        if (ctx.isIdle()) pi.sendMessage(message, { triggerTurn: true });
+        else pi.sendMessage(message, { deliverAs: 'steer' });
+        return say('Stopp angefordert: der Agent schließt mit einer letzten Version ab.');
+      }
+
+      if (cmd.kind === 'versions') {
+        const r = root ?? (await ensureRoot(ctx.cwd));
+        const tags = r ? await listVersionTags(exec, r) : [];
+        const runVersions = state?.versions ?? [];
+        const known = new Set(runVersions.map((v) => v.n));
+        const earlier = tags.filter((n) => !known.has(n));
+
+        if (cmd.n === undefined) {
+          if (runVersions.length === 0 && earlier.length === 0) return say('Noch keine Versionen geliefert.');
+          const lines = runVersions.map((v) => `v${v.n}  ${v.tag}  ${v.commit.slice(0, 7)}  ${v.summary}${v.diffstat ? `  (${v.diffstat})` : ''}`);
+          const older = earlier.length ? `\n\nAus früheren Läufen im Repo: ${earlier.map((n) => `v${n}`).join(', ')}` : '';
+          return say(`Versionen:\n${lines.join('\n')}${older}\n\nAuschecken zum Ansehen: /ld versions <n>`);
+        }
+
+        const v = runVersions.find((x) => x.n === cmd.n);
+        if (!v) {
+          if (!r) return say('Kein git-Repo.', 'error');
+          if (!earlier.includes(cmd.n)) return say(`v${cmd.n} gibt es nicht.`, 'error');
+          // Version of an earlier run in this repo: only its tag is known here.
+          const wt = await worktreeFor(exec, r, cmd.n);
+          if (wt.error) return say(wt.error, 'error');
+          return say(`v${cmd.n} (aus einem früheren Lauf) liegt in:\n  ${wt.path}\nAufräumen: git worktree remove ${wt.path}`);
+        }
+        if (!r) return say('Kein git-Repo.', 'error');
+        const wt = await worktreeFor(exec, r, v.n);
+        if (wt.error) return say(wt.error, 'error');
+        return say(`v${v.n} liegt in:\n  ${wt.path}${v.preview ? `\nVorschau: cd ${wt.path} && ${v.preview}` : ''}\nAufräumen: git worktree remove ${wt.path}`);
+      }
+
+      // start
+      if (!cmd.goal) return say(HELP);
+      if (isActive(state)) {
+        const replace = ctx.hasUI && (await ctx.ui.confirm('Live-Delivery', `Es läuft schon: "${state.goal}". Beenden und neu starten?`));
+        if (!replace) return say('Abgebrochen – der laufende Lauf bleibt.', 'warning');
+        endRun('ersetzt durch neuen Lauf');
+      }
+
+      let repo = await checkRepo(exec, ctx.cwd);
+      if (!repo.isRepo) {
+        const ok = ctx.hasUI && (await ctx.ui.confirm('Live-Delivery braucht git', `${ctx.cwd} ist kein git-Repo. Jetzt "git init" ausführen?`));
+        if (!ok) return say('Abgebrochen: ohne git keine Versionen und keine Worktrees.', 'warning');
+        const err = await initRepo(exec, ctx.cwd);
+        if (err) return say(err, 'error');
+        repo = await checkRepo(exec, ctx.cwd);
+      }
+      const r = repo.root!;
+      await ensureRoot(r);
+      if (!repo.hasHead || repo.dirty) {
+        const why = repo.hasHead ? 'Es gibt nicht committete Änderungen (Worker in Worktrees sehen sie nicht).' : 'Es gibt noch keinen Commit (Worktrees brauchen einen).';
+        const ok = ctx.hasUI && (await ctx.ui.confirm('Ausgangsstand committen?', `${why} Jetzt alles als "ld: Ausgangsstand" committen?`));
+        if (ok) {
+          const c = await commitAll(exec, r, 'ld: Ausgangsstand');
+          if (c.error) return say(`Commit fehlgeschlagen: ${c.error}`, 'error');
+          if (!c.committed && !repo.hasHead) {
+            // empty folder: create an empty root commit so worktrees have a base
+            const e = await exec('git', ['commit', '-q', '--allow-empty', '-m', 'ld: Ausgangsstand'], { cwd: r });
+            if (e.code !== 0) return say(`Commit fehlgeschlagen: ${e.stderr.trim()}`, 'error');
+          }
+        } else if (!repo.hasHead) {
+          return say('Abgebrochen: ohne ersten Commit keine Worktrees.', 'warning');
+        } else {
+          say('Weiter ohne Commit – Worker sehen die offenen Änderungen nicht.', 'warning');
+        }
+      }
+
+      // A new run continues after the versions already tagged in this repo; old tags stay untouched.
+      const used = await listVersionTags(exec, r);
+      const highest = used.length ? Math.max(...used) : 0;
+      if (highest > 0) say(`Repo hat schon Versionen bis v${highest}. Dieser Lauf startet bei v${highest + 1}; alte Tags bleiben unangetastet.`);
+
+      state = newRun(cmd.goal, cmd.budgetMs, now(), [], highest + 1, await headCommit(exec, r));
+      activitySinceContinue = true;
+      idleContinues = 0;
+      persist();
+      startTicker();
+      updateStatus(ctx);
+      pi.sendUserMessage(
+        `/skill:live-delivery Live-Delivery-Lauf: ${state.goal}\nBudget: ${formatDuration(state.budgetMs)}.\n`
+        + (state.firstVersion > 1 ? `Das Repo hat schon Versionen bis v${state.firstVersion - 1}; dieser Lauf beginnt bei v${state.firstVersion}. Benenne den Plan entsprechend (v${state.firstVersion}: …).\n` : '')
+        + `Arbeite nach dem Skill live-delivery: lege zuerst mit ld_begin den Versionsplan an (auch als Todos), dann baue v${state.firstVersion} so klein wie möglich und liefere sie mit ld_publish.`,
+        { expandPromptTemplates: true },
+      );
+    },
+  });
+}
