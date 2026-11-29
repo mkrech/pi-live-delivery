@@ -15,7 +15,7 @@ import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
   CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
-  lastAssistantText, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
+  isControlInput, lastAssistantText, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
   remainingMs, stateFromEntries, statusText, wrapupMessage, type RunState,
 } from './core.ts';
 import { checkRepo, commitAll, excludeStateDir, headCommit, initRepo, listVersionTags, publishVersion, worktreeFor, type ExecLike } from './git.ts';
@@ -180,9 +180,11 @@ export default function liveDelivery(pi: ExtensionAPI): void {
     if (!isActive(state) || event.source !== 'interactive') return { action: 'continue' };
     const t = event.text.trim();
     if (!t || t.startsWith('/')) return { action: 'continue' };
-    state.feedback.push({ at: now(), text: t });
     idleContinues = 0;
     activitySinceContinue = false;
+    // "weiter" & co. restart the loop but are not feedback for the next version.
+    if (isControlInput(t)) return { action: 'continue' };
+    state.feedback.push({ at: now(), text: t });
     persist();
     return { action: 'continue' };
   });
@@ -332,7 +334,10 @@ export default function liveDelivery(pi: ExtensionAPI): void {
   pi.registerTool({
     name: 'ld_done',
     label: 'Live-Delivery: Abschluss',
-    description: 'Finish the live-delivery run (goal reached, budget over, or stop requested). Give a short conclusion.',
+    description:
+      'Finish the live-delivery run (goal reached, budget over, or stop requested). Give a short conclusion. '
+      + 'Before calling it, reconcile the todo list (todo_write, if available): mark delivered versions completed '
+      + 'and remove or abandon planned versions that were not built, so no open todos remain.',
     promptSnippet: 'ld_done: finish the live-delivery run',
     parameters: Type.Object({
       fazit: Type.String({ description: 'What was delivered, what is open, how to run the last version' }),

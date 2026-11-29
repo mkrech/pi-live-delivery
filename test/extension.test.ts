@@ -117,6 +117,7 @@ test('full run: /ld start → plan → v1 → continue → feedback → v2 → b
     await h.emit('input', { text: 'Bitte mit Prioritäten', source: 'interactive' });
     await h.emit('input', { text: '/ld status', source: 'interactive' });
     await h.emit('input', { text: 'von einer Extension', source: 'extension' });
+    await h.emit('input', { text: 'Mach weiter!', source: 'interactive' });
     const st = await h.tool('ld_status', {});
     assert.match(st.content[0].text, /Offenes Feedback:\n  - Bitte mit Prioritäten$/);
 
@@ -146,6 +147,12 @@ test('full run: /ld start → plan → v1 → continue → feedback → v2 → b
     assert.match(readFileSync(join(dir, '.git/info/exclude'), 'utf8'), /^\.ld\/$/m);
   });
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('ld_done tells the agent to reconcile todos first', async () => {
+  const h = harness(mkdtempSync(join(tmpdir(), 'ld-ext-')));
+  liveDelivery(h.pi);
+  assert.match(h.tools.get('ld_done').description, /reconcile the todo list/);
 });
 
 test('ld_done ends the run; no more continues; resume restores state', async () => {

@@ -158,6 +158,18 @@ export type SettleDecision =
   | { action: 'wrapup'; message: string }
   | { action: 'pause'; reason: string };
 
+/** Bare "keep going" words carry no feedback; they only nudge the agent on. */
+const CONTROL_INPUTS = new Set([
+  'weiter', 'mach weiter', 'weitermachen', 'bitte weiter', 'weiter bitte', 'mach bitte weiter',
+  'ok', 'okay', 'go', 'los', 'continue', 'fortfahren',
+]);
+
+/** True for a user message that only says "go on" (e.g. "weiter", "Mach weiter!"). */
+export function isControlInput(text: string): boolean {
+  const t = text.toLowerCase().replace(/[.!…,;:\s]+/g, ' ').trim();
+  return CONTROL_INPUTS.has(t);
+}
+
 /** True when the agent ended its turn by asking the user something. */
 export function endsWithQuestion(text: string): boolean {
   const tail = text.trim().split('\n').filter((l) => l.trim()).pop() ?? '';
@@ -217,7 +229,7 @@ export function promptSection(s: RunState, now: number): string {
     '- Jede Version: bauen, testen, vor ld_publish einen Reviewer-Subagent den Diff prüfen lassen (sofern subagent verfügbar). Reviewer ohne `isolate`, mit `cwd` im Repo: die neue Version liegt noch unkommittet im Arbeitsstand.',
     '- Liefern nur mit ld_publish (commit + tag). Nicht selbst committen oder taggen, ld/*-Tags nie löschen oder verschieben.',
     '- Unabhängige Teile ab v2 parallel mit `subagent` und `isolate: true`, höchstens 3 Worker gleichzeitig.',
-    '- Am Ende oder wenn das Ziel erreicht ist: ld_done.',
+    '- Am Ende oder wenn das Ziel erreicht ist: erst die Todos abgleichen (gelieferte abhaken, nicht geschaffte entfernen), dann ld_done.',
   ];
   if (s.stopRequested) lines.push('- STOPP angefordert: nichts Neues beginnen, abschließen.');
   return lines.join('\n');

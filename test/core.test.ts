@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_BUDGET_MS, MAX_IDLE_CONTINUES, STATE_ENTRY, continueMessage, decideSettle, endsWithQuestion, formatDuration,
-  lastAssistantText, newRun, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
+  isControlInput, lastAssistantText, newRun, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
   stateFromEntries, statusText, type SettleInput,
 } from '../src/core.ts';
 
@@ -182,4 +182,13 @@ test('lastAssistantText', () => {
     { role: 'toolResult', content: [] },
   ]), 'Frage?');
   assert.equal(lastAssistantText([{ role: 'assistant', content: 'plain' }]), 'plain');
+});
+
+test('isControlInput: bare "go on" words are not feedback', () => {
+  for (const t of ['weiter', 'Weiter.', 'mach weiter!', 'Mach weiter', 'ok', 'OK!', 'weiter bitte', 'los', 'continue']) {
+    assert.equal(isControlInput(t), true, t);
+  }
+  for (const t of ['weiter mit Tags', 'ja', 'nein', 'Variante A', 'ok, aber bitte mit Tests', 'Telefonnummern mit Vorwahl']) {
+    assert.equal(isControlInput(t), false, t);
+  }
 });
