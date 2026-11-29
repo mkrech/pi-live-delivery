@@ -36,10 +36,15 @@ test('parseCommand', () => {
   assert.deepEqual(parseCommand('versions'), { kind: 'versions', n: undefined });
   assert.deepEqual(parseCommand('versions v2'), { kind: 'versions', n: 2 });
   assert.deepEqual(parseCommand('budget 30m'), { kind: 'budget', ms: 30 * MIN, raw: '30m' });
-  assert.deepEqual(parseCommand('Todo-CLI in Python 30m'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: 30 * MIN });
-  assert.deepEqual(parseCommand('Todo-CLI in Python'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: DEFAULT_BUDGET_MS });
+  assert.deepEqual(parseCommand('Todo-CLI in Python 30m'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: 30 * MIN, tdd: false });
+  assert.deepEqual(parseCommand('Todo-CLI in Python'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: DEFAULT_BUDGET_MS, tdd: false });
   // a single word that looks like a number stays the goal
-  assert.deepEqual(parseCommand('2048'), { kind: 'start', goal: '2048', budgetMs: DEFAULT_BUDGET_MS });
+  assert.deepEqual(parseCommand('2048'), { kind: 'start', goal: '2048', budgetMs: DEFAULT_BUDGET_MS, tdd: false });
+  // tdd and budget as trailing options, in any order
+  assert.deepEqual(parseCommand('Rechner 20m tdd'), { kind: 'start', goal: 'Rechner', budgetMs: 20 * MIN, tdd: true });
+  assert.deepEqual(parseCommand('Rechner tdd 20m'), { kind: 'start', goal: 'Rechner', budgetMs: 20 * MIN, tdd: true });
+  assert.deepEqual(parseCommand('Rechner TDD'), { kind: 'start', goal: 'Rechner', budgetMs: DEFAULT_BUDGET_MS, tdd: true });
+  assert.deepEqual(parseCommand('tdd'), { kind: 'start', goal: 'tdd', budgetMs: DEFAULT_BUDGET_MS, tdd: false });
 });
 
 test('nextVersion and remaining budget', () => {

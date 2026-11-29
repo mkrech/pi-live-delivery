@@ -23,6 +23,17 @@ export interface Version {
   preview?: string;
   diffstat?: string;
   feedbackIncluded: number;
+  /** TDD: red commit of this version, or why it was delivered without a new test. */
+  redCommit?: string;
+  withoutTest?: string;
+}
+
+export interface RedStep {
+  version: number;
+  /** Commit that holds only the new failing tests. */
+  commit: string;
+  files: string[];
+  at: number;
 }
 
 export interface Feedback {
@@ -50,14 +61,21 @@ export interface RunState {
   wrapupSent: boolean;
   /** When the wrap-up message went out; the grace period counts from here. */
   wrapupAt?: number;
+  /** Test-first mode: every version starts with a red ld_red commit, ld_publish needs green tests. */
+  tdd?: boolean;
+  /** Shell command that runs the project's tests (exit code 0 = green). */
+  testCommand?: string;
+  /** Red step of the version being built (set by ld_red, cleared by ld_publish). */
+  red?: RedStep;
   /** ld_done was called or the run was closed. */
   done: boolean;
   fazit?: string;
   endedAt?: number;
 }
 
-export function newRun(goal: string, budgetMs: number, now: number, plan: string[] = [], firstVersion = 1, baseCommit?: string): RunState {
+export function newRun(goal: string, budgetMs: number, now: number, plan: string[] = [], firstVersion = 1, baseCommit?: string, tdd = false): RunState {
   return {
+    ...(tdd ? { tdd: true } : {}),
     id: `ld-${now.toString(36)}`,
     goal: goal.trim(),
     plan,
@@ -125,7 +143,7 @@ export type LdCommand =
   | { kind: 'stop' }
   | { kind: 'versions'; n?: number }
   | { kind: 'budget'; ms?: number; raw: string }
-  | { kind: 'start'; goal: string; budgetMs: number }
+  | { kind: 'start'; goal: string; budgetMs: number; tdd: boolean }
   | { kind: 'help' };
 
 export function parseCommand(args: string): LdCommand {
@@ -137,10 +155,18 @@ export function parseCommand(args: string): LdCommand {
   if (versions) return { kind: 'versions', n: versions[1] ? Number(versions[1]) : undefined };
   const budget = /^budget\s+(.+)$/i.exec(text);
   if (budget) return { kind: 'budget', ms: parseDuration(budget[1]), raw: budget[1] };
+  // Trailing options in any order: a budget ("20m") and/or "tdd".
   const words = text.split(/\s+/);
-  const last = words.length > 1 ? parseDuration(words[words.length - 1]) : undefined;
-  if (last !== undefined) return { kind: 'start', goal: words.slice(0, -1).join(' '), budgetMs: last };
-  return { kind: 'start', goal: text, budgetMs: DEFAULT_BUDGET_MS };
+  let budgetMs: number | undefined;
+  let tdd = false;
+  while (words.length > 1) {
+    const w = words[words.length - 1];
+    if (/^tdd$/i.test(w) && !tdd) tdd = true;
+    else if (budgetMs === undefined && parseDuration(w) !== undefined) budgetMs = parseDuration(w);
+    else break;
+    words.pop();
+  }
+  return { kind: 'start', goal: words.join(' '), budgetMs: budgetMs ?? DEFAULT_BUDGET_MS, tdd };
 }
 
 export interface SettleInput {
@@ -203,7 +229,9 @@ export function continueMessage(s: RunState, now: number): string {
     `[live-delivery] Restbudget ${formatDuration(remainingMs(s, now))}.`,
     last ? `Zuletzt geliefert: v${last.n} – ${last.summary}.` : `Noch keine Version geliefert: bring v${nextVersion(s)} so klein wie möglich zum Laufen und liefere sie mit ld_publish.`,
     open > 0 ? `${open} offene(s) Feedback – sieh es mit ld_status an und berücksichtige es in der nächsten Version.` : '',
-    'Plane die nächste Version anhand der echten Ergebnisse, baue, prüfe und liefere sie mit ld_publish.',
+    s.tdd
+      ? `TDD: zuerst die Tests für v${nextVersion(s)} (Test-Schreiber), ld_red, dann bauen bis grün, ld_publish.`
+      : 'Plane die nächste Version anhand der echten Ergebnisse, baue, prüfe und liefere sie mit ld_publish.',
     'Laufen Worker im Hintergrund, nutze `subagent wait` statt aufzuhören. Ist das Ziel vollständig erreicht, rufe ld_done auf.',
   ].filter(Boolean).join(' ');
 }
@@ -245,6 +273,7 @@ export function promptSection(s: RunState, now: number): string {
     '- Keine Bildschirmfotos, keine Steuerung der Programme des Nutzers (screencapture, osascript, Fenster/Tabs neu laden). Höchstens eine Seite mit `open` öffnen, wenn der Nutzer das will.',
     '- Am Ende oder wenn das Ziel erreicht ist: erst die Todos abgleichen (gelieferte abhaken, nicht geschaffte entfernen), dann ld_done.',
   ];
+  if (s.tdd) lines.push(...tddPromptLines(s));
   if (s.stopRequested) lines.push('- STOPP angefordert: nichts Neues beginnen, abschließen.');
   return lines.join('\n');
 }
@@ -260,7 +289,7 @@ export function statusText(s: RunState | undefined, now: number): string {
     : '\nVersionen: noch keine';
   const open = openFeedback(s);
   const fb = open.length ? `\nOffenes Feedback:\n${open.map((f) => `  - ${f.text}`).join('\n')}` : '\nOffenes Feedback: keins';
-  return head + plan + versions + fb;
+  return head + tddStatus(s) + plan + versions + fb;
 }
 
 /** Latest persisted state on the session branch (custom entries written with appendEntry). */
@@ -364,4 +393,31 @@ export function heldMessage(lock: RunLock, now: number): string {
     'Zwei Läufe im selben Arbeitsstand würden sich gegenseitig in die Commits schreiben.',
     'Beende den anderen Lauf dort mit /ld stop, oder arbeite parallel in einem eigenen Worktree (git worktree add …).',
   ].join(' ');
+}
+
+// ── TDD ──────────────────────────────────────────────────────────────────────
+
+/** Red step of the version currently being built, if ld_red was called for it. */
+export function currentRed(s: RunState): RedStep | undefined {
+  return s.red && s.red.version === nextVersion(s) ? s.red : undefined;
+}
+
+function tddStatus(s: RunState): string {
+  if (!s.tdd) return '';
+  const red = currentRed(s);
+  const step = s.done ? '' : red ? ` · v${red.version} rot (${red.commit.slice(0, 7)}: ${red.files.join(', ')})` : ` · v${nextVersion(s)}: noch kein ld_red`;
+  return `\nTDD: an · Tests: ${s.testCommand ? `\`${s.testCommand}\`` : 'noch kein testCommand (ld_begin)'}${step}`;
+}
+
+function tddPromptLines(s: RunState): string[] {
+  const red = currentRed(s);
+  return [
+    '### TDD-Modus (Tests zuerst)',
+    `- Test-Kommando: ${s.testCommand ? `\`${s.testCommand}\`` : 'fehlt – mit ld_begin (testCommand) festlegen'}.`,
+    '- Pro Version: 1. Test-Schreiber-Subagent schreibt nur Tests (Verhalten von außen, Seiteneffekte in temporäre Verzeichnisse), 2. auf ihn warten,',
+    '  3. ld_red mit den Testdateien (Tests müssen rot sein; nur Testdateien geändert), 4. bauen bis grün, ohne die Testdateien zu ändern, 5. ld_publish (prüft grün).',
+    '- Mehrdeutige Anforderungen legt der Test-Schreiber als Frage vor; du fragst den Nutzer, statt selbst zu entscheiden.',
+    '- Reine Darstellungsänderung ohne sinnvollen Test: ld_publish mit withoutTest: "<Grund>".',
+    red ? `- Stand: v${red.version} ist rot (${red.files.join(', ')}). Jetzt bauen bis grün.` : `- Stand: für v${nextVersion(s)} fehlt noch ld_red.`,
+  ];
 }

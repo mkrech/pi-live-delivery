@@ -84,7 +84,7 @@ test('full run: /ld start → plan → v1 → continue → feedback → v2 → b
   await withClock(async (advance) => {
     const h = harness(dir);
     liveDelivery(h.pi);
-    assert.deepEqual([...h.tools.keys()].sort(), ['ld_begin', 'ld_done', 'ld_publish', 'ld_status']);
+    assert.deepEqual([...h.tools.keys()].sort(), ['ld_begin', 'ld_done', 'ld_publish', 'ld_red', 'ld_status']);
     await h.emit('session_start', { reason: 'startup' });
 
     // start in a non-repo folder: confirms git init + empty base commit
@@ -576,5 +576,120 @@ test('/ld budget after the wrap-up reopens the run and clears the grace period',
     assert.equal(h.aborts.count, 0);
     assert.match((await h.tool('ld_status', {})).content[0].text, /^Lauf aktiv/);
   });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// ── TDD ──────────────────────────────────────────────────────────────────────
+
+/** Repo whose "test suite" checks that every file listed in want.txt exists (green = exit 0). */
+function tddRepo(): string {
+  const dir = lockedRepo();
+  writeFileSync(join(dir, '.gitignore'), '__pycache__/\n');
+  spawnSync('git', ['add', '-A'], { cwd: dir, env: gitEnv });
+  spawnSync('git', ['commit', '-q', '-m', 'gitignore'], { cwd: dir, env: gitEnv });
+  return dir;
+}
+const TEST_CMD = 'for f in $(cat tests/*.want 2>/dev/null); do test -f "$f" || { echo "FAIL fehlt $f"; exit 1; }; done; echo "alle ok"';
+
+test('TDD: /ld … tdd starts in test-first mode and asks for a test command', async () => {
+  const dir = tddRepo();
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Rechner 20m tdd');
+  assert.match(h.sentUser[0].c, /TDD-Modus \(Tests zuerst\)/);
+  const b = await h.tool('ld_begin', { plan: ['v1: plus'] });
+  assert.match(b.content[0].text, /TDD an, aber noch kein testCommand/);
+  const b2 = await h.tool('ld_begin', { plan: ['v1: plus'], testCommand: TEST_CMD });
+  assert.match(b2.content[0].text, /TDD an, Tests: .*Test-Schreiber für v1/);
+  assert.match((await h.tool('ld_status', {})).content[0].text, /TDD: an · Tests: .* · v1: noch kein ld_red/);
+  const bas = await h.emit('before_agent_start', { systemPrompt: 'B', systemPromptOptions: {}, messageType: 'user', prompt: 'x' });
+  assert.match(bas.systemPrompt, /### TDD-Modus/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('TDD: red step needs only test files and failing tests; publish needs it and green tests', async () => {
+  const dir = tddRepo();
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Rechner 20m tdd');
+  await h.tool('ld_begin', { plan: ['v1: plus'], testCommand: TEST_CMD });
+
+  // no red step yet: publish refused
+  await assert.rejects(h.tool('ld_publish', { summary: 'zu früh' }), /fehlt der Rot-Schritt/);
+
+  // tests written together with code: red refused
+  mkdirSync(join(dir, 'tests'));
+  writeFileSync(join(dir, 'tests/plus.want'), 'plus.txt\n');
+  writeFileSync(join(dir, 'plus.txt'), 'impl');
+  await assert.rejects(h.tool('ld_red', { files: ['tests/'] }), /nur mit Testdateien: außerdem geändert sind plus\.txt/);
+
+  // tests already green (implementation exists): red refused
+  await assert.rejects(h.tool('ld_red', { files: ['tests/', 'plus.txt'] }), /schon grün/);
+
+  // proper red: only tests, failing
+  rmSync(join(dir, 'plus.txt'));
+  mkdirSync(join(dir, '__pycache__'));
+  writeFileSync(join(dir, '__pycache__/x.pyc'), 'junk');
+  const red = await h.tool('ld_red', { files: ['tests/'], summary: 'plus' });
+  assert.match(red.content[0].text, /^v1 rot: 1 Testdatei\(en\) committet/);
+  assert.match(red.content[0].text, /FAIL fehlt plus\.txt/);
+  assert.match(spawnSync('git', ['log', '-1', '--format=%s'], { cwd: dir, env: gitEnv, encoding: 'utf8' }).stdout, /^ld: v1 rot – plus/);
+  await assert.rejects(h.tool('ld_red', { files: ['tests/'] }), /schon rot/);
+  assert.match((await h.tool('ld_status', {})).content[0].text, /v1 rot \([0-9a-f]{7}: tests\/plus\.want\)/);
+
+  // still red: publish refused
+  await assert.rejects(h.tool('ld_publish', { summary: 'plus' }), /Tests nicht grün.*\n.*FAIL fehlt plus\.txt/s);
+
+  // changing the red tests is refused without a reason
+  writeFileSync(join(dir, 'plus.txt'), 'impl');
+  writeFileSync(join(dir, 'tests/plus.want'), '');
+  await assert.rejects(h.tool('ld_publish', { summary: 'plus' }), /roten Tests wurden geändert \(tests\/plus\.want\)/);
+  writeFileSync(join(dir, 'tests/plus.want'), 'plus.txt\n');
+
+  // green: delivered, red commit recorded, red step cleared
+  const p = await h.tool('ld_publish', { summary: 'plus' });
+  assert.match(p.content[0].text, /^v1 geliefert: ld\/v1 .*Tests grün: alle ok\./);
+  const last = h.entries.filter((e) => e.customType === STATE_ENTRY).at(-1).data;
+  assert.match(last.versions[0].redCommit, /^[0-9a-f]{40}$/);
+  assert.equal(last.red, undefined);
+  // the version diff covers the red commit and the implementation
+  assert.match(last.versions[0].diffstat, /2 files changed/);
+
+  // next version: no red step → refused; withoutTest delivers with a note (tests must still be green)
+  writeFileSync(join(dir, 'README.md'), 'Doku');
+  await assert.rejects(h.tool('ld_publish', { summary: 'Doku' }), /v2 fehlt der Rot-Schritt/);
+  const p2 = await h.tool('ld_publish', { summary: 'Doku', withoutTest: 'nur Text' });
+  assert.match(p2.content[0].text, /^v2 geliefert/);
+  const tagMsg = spawnSync('git', ['tag', '-l', '--format=%(contents)', 'ld/v2'], { cwd: dir, env: gitEnv, encoding: 'utf8' }).stdout.trim();
+  assert.equal(tagMsg, 'Doku (ohne Test: nur Text)');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('TDD: a changed red test can be delivered with a reason, noted in the summary', async () => {
+  const dir = tddRepo();
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Rechner 20m tdd');
+  await h.tool('ld_begin', { plan: ['v1'], testCommand: TEST_CMD });
+  mkdirSync(join(dir, 'tests'));
+  writeFileSync(join(dir, 'tests/a.want'), 'a.txt\nb.txt\n');
+  await h.tool('ld_red', { files: ['tests/a.want'] });
+  writeFileSync(join(dir, 'a.txt'), 'a');
+  writeFileSync(join(dir, 'tests/a.want'), 'a.txt\n');
+  const p = await h.tool('ld_publish', { summary: 'a', testChangeReason: 'b.txt war nicht verlangt' });
+  assert.match(p.content[0].text, /^v1 geliefert/);
+  const tagMsg = spawnSync('git', ['tag', '-l', '--format=%(contents)', 'ld/v1'], { cwd: dir, env: gitEnv, encoding: 'utf8' }).stdout.trim();
+  assert.equal(tagMsg, 'a (Tests geändert: b.txt war nicht verlangt)');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('TDD off: ld_red is refused, ld_publish works as before', async () => {
+  const dir = tddRepo();
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Rechner 20m');
+  await assert.rejects(h.tool('ld_red', { files: ['x'] }), /nur im TDD-Modus/);
+  writeFileSync(join(dir, 'x.txt'), 'x');
+  assert.match((await h.tool('ld_publish', { summary: 'x' })).content[0].text, /^v1 geliefert/);
   rmSync(dir, { recursive: true, force: true });
 });

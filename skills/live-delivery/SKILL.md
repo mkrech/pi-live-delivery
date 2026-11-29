@@ -58,6 +58,46 @@ schaut zu, probiert Versionen aus und schreibt Feedback ins Fenster. Die Erweite
   und die Annahme in der Zusammenfassung nennen.
 - Kein Aufhören mitten in einer Version, solange Budget da ist.
 
+## TDD-Modus (`/ld <aufgabe> 20m tdd`)
+
+Tests zuerst, und zwar von jemand anderem als dem, der den Code schreibt. Die Erweiterung prüft
+die Reihenfolge: `ld_red` nimmt nur Testdateien an und verlangt rote Tests, `ld_publish` verlangt
+den Rot-Schritt der Version und grüne Tests.
+
+1. **Einmal:** `ld_begin` mit `testCommand` – ein Kommando, das alle Tests ausführt
+   (Exit-Code 0 = grün), z. B. `python3 -m pytest -q` oder `npm test`.
+2. **Pro Version:**
+   1. **Test-Schreiber** starten (Subagent, `cwd` im Repo, kein `isolate`), siehe Vorlage unten,
+      und mit `subagent wait` auf ihn warten. Vorher nichts am Code ändern.
+   2. Stellt er **Fragen** (mehrdeutige Anforderung, z. B. „ist 200+10% gleich 220 oder 200,1?“):
+      den Nutzer fragen, nicht selbst entscheiden.
+   3. **`ld_red`** mit seinen Testdateien. Lehnt `ld_red` ab, weil die Tests schon grün sind:
+      Test-Schreiber nachschärfen lassen.
+   4. **Bauen bis grün.** Die Testdateien nicht ändern. Ist ein Test falsch, dem Nutzer sagen;
+      nur mit seinem Einverständnis ändern und `testChangeReason` bei `ld_publish` angeben.
+   5. Reviewer (siehe unten) – er prüft jetzt vor allem Randfälle und Nebenwirkungen, die kein
+      Test abdeckt (z. B. Schreiben ins Home-Verzeichnis, sehr große/tiefe Eingaben).
+   6. **`ld_publish`** – läuft die Tests selbst und liefert nur bei grün.
+3. **Ausnahme:** reine Darstellungs- oder Textänderung ohne sinnvollen Test:
+   `ld_publish` mit `withoutTest: "<Grund>"`. Die Tests müssen trotzdem grün sein.
+
+Vorlage Test-Schreiber:
+```
+subagent spawn
+  description: "tests-v<N>"
+  cwd: "<Repo-Pfad>"
+  run_in_background: true
+  prompt: "Du bist Test-Schreiber für v<N>. Schreibe NUR Tests, keinen Produktionscode.
+           Anforderungen (aus ld_status): Ziel '<Ziel>', Planzeile '<Planzeile vN>',
+           offenes Feedback: <Liste>. Bestehende Tests nicht ändern; neue Datei(en) anlegen.
+           Prüfe das Verhalten von außen (CLI-Aufruf und Ausgabe, sichtbarer Seiteninhalt,
+           öffentliche Schnittstelle), nicht interne Details. Leite Seiteneffekte um
+           (Dateien, HOME, Umgebungsvariablen in temporäre Verzeichnisse) – Tests dürfen nichts
+           außerhalb des Repos verändern. Führe '<testCommand>' aus und zeige, dass die neuen
+           Tests rot sind. Ist eine Anforderung mehrdeutig, entscheide nicht, sondern liste sie
+           unter FRAGEN. Antworte mit: DATEIEN, ROT (welche Tests, Ausgabe), FRAGEN."
+```
+
 ## Subagents (nur wenn das `subagent`-Tool da ist, also in herdr mit pier)
 
 - **Builder** ab der zweiten Version für unabhängige Teile (z. B. Backend/Frontend, Feature/Tests):

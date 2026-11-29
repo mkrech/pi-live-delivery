@@ -152,3 +152,45 @@ export async function worktreeFor(exec: ExecLike, root: string, n: number): Prom
   if (add.code !== 0) return { error: add.stderr.trim() || 'git worktree add fehlgeschlagen' };
   return { path: abs };
 }
+
+// ── TDD helpers ──────────────────────────────────────────────────────────────
+
+/** Paths with uncommitted changes (tracked or untracked), relative to the repo root. */
+export async function changedPaths(exec: ExecLike, root: string): Promise<string[]> {
+  const r = await git(exec, root, ['status', '--porcelain', '--untracked-files=all']);
+  if (r.code !== 0) return [];
+  return r.stdout.split('\n').filter((l) => l.length > 3).map((l) => {
+    const p = l.slice(3);
+    const arrow = p.indexOf(' -> ');
+    return (arrow >= 0 ? p.slice(arrow + 4) : p).replace(/^"|"$/g, '');
+  });
+}
+
+/** Commit exactly these paths (new or changed) and return the commit, or an error. */
+export async function commitPaths(exec: ExecLike, root: string, paths: string[], message: string): Promise<{ commit?: string; error?: string }> {
+  const add = await git(exec, root, ['add', '--', ...paths]);
+  if (add.code !== 0) return { error: add.stderr.trim() || 'git add fehlgeschlagen' };
+  const c = await git(exec, root, ['commit', '-q', '-m', message, '--', ...paths]);
+  if (c.code !== 0) return { error: c.stderr.trim() || c.stdout.trim() || 'git commit fehlgeschlagen' };
+  const head = await git(exec, root, ['rev-parse', 'HEAD']);
+  return { commit: head.stdout.trim() };
+}
+
+/** Which of these paths differ between a commit and the working tree. */
+export async function changedSince(exec: ExecLike, root: string, commit: string, paths: string[]): Promise<string[]> {
+  const r = await git(exec, root, ['diff', '--name-only', commit, '--', ...paths]);
+  return r.code === 0 ? r.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : [];
+}
+
+export interface TestRun {
+  green: boolean;
+  /** Last lines of stdout+stderr, for the agent. */
+  tail: string;
+}
+
+/** Run the project's test command through the shell. */
+export async function runTests(exec: ExecLike, root: string, command: string, timeout = 300_000): Promise<TestRun> {
+  const r = await exec('sh', ['-c', command], { cwd: root, timeout });
+  const out = `${r.stdout}\n${r.stderr}`.trim().split('\n');
+  return { green: r.code === 0, tail: out.slice(-15).join('\n') };
+}

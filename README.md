@@ -30,6 +30,7 @@ Deinstallieren: `pi remove <pfad>/live-delivery`.
 | Befehl | Wirkung |
 |---|---|
 | `/ld <aufgabe> [20m]` | Lauf starten. Prüft git (bietet `git init` und einen Ausgangs-Commit an) |
+| `/ld <aufgabe> 20m tdd` | Lauf im TDD-Modus: Tests zuerst (siehe unten) |
 | `/ld status` | Restbudget, Plan, Versionen, offenes Feedback, geladener Stand der Erweiterung (`pi-live-delivery 0.1.0 (84ea50d)`, `+` = nicht committet) |
 | `/ld budget 30m` | Gesamtbudget ändern |
 | `/ld stop` | Abschluss anfordern: letzte Version, dann `ld_done` |
@@ -48,8 +49,9 @@ die nächste Version ein und wird beim nächsten `ld_publish` als erledigt marki
 
 | Teil | Verhalten |
 |---|---|
-| `ld_begin` | Ziel + Versionsplan festhalten (auch ohne `/ld` aufrufbar, dann mit `goal`/`budget`) |
-| `ld_publish` | `git add -A`, Commit `ld: vN – …`, annotierter Tag `ld/vN`, Diffstat zur Vorversion |
+| `ld_begin` | Ziel + Versionsplan festhalten (auch ohne `/ld` aufrufbar, dann mit `goal`/`budget`); im TDD-Modus auch `testCommand` |
+| `ld_red` | TDD: neue Testdateien als Rot-Schritt committen (`ld: vN rot – …`). Nur Testdateien geändert, Tests müssen fehlschlagen |
+| `ld_publish` | `git add -A`, Commit `ld: vN – …`, annotierter Tag `ld/vN`, Diffstat zur Vorversion. Im TDD-Modus: braucht den Rot-Schritt, führt die Tests aus, liefert nur bei grün; geänderte rote Tests nur mit `testChangeReason`, ohne Rot-Schritt nur mit `withoutTest` |
 | `ld_status` | Status für den Agent |
 | `ld_done` | Lauf beenden mit Fazit |
 | Weitermachen | Hook `agent_before_settle`: solange Budget übrig ist, kommt eine Weiter-Nachricht |
@@ -68,6 +70,14 @@ Schutzregeln beim Weitermachen:
 - nach 2 Weiter-Runden ohne jede Tool-Aktivität pausiert die Schleife (Hinweis in der UI);
   deine nächste Nachricht startet sie wieder,
 - in pier-Workern (`PI_HERDR_SUBAGENT=1`) ist die Erweiterung komplett passiv.
+
+## TDD-Modus
+
+`/ld Taschenrechner als Python-CLI 20m tdd` – pro Version schreibt ein Test-Schreiber-Subagent
+zuerst die Tests (Verhalten von außen, Seiteneffekte umgeleitet, mehrdeutige Anforderungen als
+Fragen an dich). Der Haupt-Agent ruft `ld_red` auf (nur Testdateien, Tests rot → eigener Commit),
+baut bis grün, ohne die Tests zu ändern, und liefert mit `ld_publish` (Tests werden ausgeführt).
+Die git-Geschichte zeigt pro Version erst `ld: vN rot – …`, dann `ld: vN – …`.
 
 ## Skill
 

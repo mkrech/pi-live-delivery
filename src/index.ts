@@ -17,18 +17,18 @@ import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
-  CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, WRAPUP_GRACE_MS, graceOver, checkLock, heldMessage, parseLock, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
+  CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, currentRed, WRAPUP_GRACE_MS, graceOver, checkLock, heldMessage, parseLock, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
   isControlInput, lastAssistantText, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
   remainingMs, stateFromEntries, statusText, wrapupMessage, type LockCheck, type RunLock, type RunState,
 } from './core.ts';
 import { EXTENSION_DIR, formatBuild, readBuildInfo, staleWarning } from './build-info.ts';
-import { checkRepo, commitAll, excludeStateDir, headCommit, initRepo, listVersionTags, publishVersion, worktreeFor, type ExecLike } from './git.ts';
+import { changedPaths, changedSince, checkRepo, commitAll, commitPaths, runTests, excludeStateDir, headCommit, initRepo, listVersionTags, publishVersion, worktreeFor, type ExecLike } from './git.ts';
 
 const STATUS_KEY = 'live-delivery';
 
 const HELP = [
   'Live-Delivery – Befehle:',
-  '  /ld <aufgabe> [20m]   Lauf starten (Budget optional, Standard 20 Min)',
+  '  /ld <aufgabe> [20m] [tdd]  Lauf starten (Budget optional, Standard 20 Min; tdd = Tests zuerst)',
   '  /ld status            Restbudget, Plan, Versionen, offenes Feedback',
   '  /ld budget 30m        Gesamtbudget ändern',
   '  /ld stop              Abschluss anfordern (letzte Version, dann ld_done)',
@@ -394,6 +394,8 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       plan: Type.Array(Type.String(), { description: 'Planned versions in order, one short line each ("v1: …")' }),
       goal: Type.Optional(Type.String({ description: 'Overall goal; required if no run is active' })),
       budget: Type.Optional(Type.String({ description: 'Time budget like "20m" or "1h" (only for a new run)' })),
+      testCommand: Type.Optional(Type.String({ description: 'Shell command that runs all tests, exit code 0 = green (e.g. "python3 -m pytest -q"). Required in TDD mode.' })),
+      tdd: Type.Optional(Type.Boolean({ description: 'Test-first mode for a new run started without /ld (with /ld: "/ld <aufgabe> 20m tdd")' })),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       lastCtx = ctx;
@@ -414,7 +416,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
         const base = r0 ? await headCommit(exec, r0) : undefined;
         const stale = staleWarning(loaded, extensionDir);
         if (stale) lockNote += `\nHinweis für den Nutzer: ${stale}`;
-        state = newRun(params.goal, ms, now(), params.plan, highestExisting + 1, base);
+        state = newRun(params.goal, ms, now(), params.plan, highestExisting + 1, base, params.tdd === true);
         nameSession(state.goal);
         if (r0) writeLock(r0, state);
         startTicker();
@@ -425,14 +427,71 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
           nameSession(state.goal);
         }
       }
+      if (params.testCommand?.trim()) state.testCommand = params.testCommand.trim();
       const r = root ?? (await ensureRoot(ctx.cwd));
       persist();
       updateStatus(ctx);
+      const tddNote = state.tdd
+        ? state.testCommand
+          ? `\nTDD an, Tests: \`${state.testCommand}\`. Nächster Schritt: Test-Schreiber für v${nextVersion(state)}, dann ld_red.`
+          : '\nTDD an, aber noch kein testCommand: ruf ld_begin mit testCommand auf, bevor du ld_red nutzt.'
+        : '';
       const gitNote = r ? '' : '\nWARNUNG: kein git-Repo. ld_publish braucht git – frag den Nutzer, ob du `git init` und einen ersten Commit machen sollst.';
       const numbering = highestExisting > 0
         ? `\nDas Repo hat schon Versionen bis v${highestExisting}; dieser Lauf startet bei v${state.firstVersion}, alte Tags bleiben unangetastet.`
         : '';
-      return text(`Plan gespeichert (${state.plan.length} Versionen). Restbudget ${formatDuration(remainingMs(state, now()))}. Nächste: v${nextVersion(state)}.${numbering}${lockNote}${gitNote}`, { plan: state.plan });
+      return text(`Plan gespeichert (${state.plan.length} Versionen). Restbudget ${formatDuration(remainingMs(state, now()))}. Nächste: v${nextVersion(state)}.${numbering}${tddNote}${lockNote}${gitNote}`, { plan: state.plan });
+    },
+  });
+
+  pi.registerTool({
+    name: 'ld_red',
+    label: 'Live-Delivery: Tests rot',
+    description:
+      'TDD mode: record the red step of the next version. Call it after the new tests are written and before any '
+      + 'implementation: only the listed test files may be changed, and the test command must FAIL. The tests are then '
+      + 'committed on their own ("ld: v<n> rot"). Afterwards build until green and deliver with ld_publish.',
+    promptSnippet: 'ld_red: commit the new failing tests of the next version (TDD)',
+    parameters: Type.Object({
+      files: Type.Array(Type.String(), { description: 'New or changed test files, relative to the repo root (a folder ending in "/" covers its files)' }),
+      summary: Type.Optional(Type.String({ description: 'One line: what these tests require' })),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      lastCtx = ctx;
+      if (!isActive(state)) throw new Error('Kein aktiver Live-Delivery-Lauf.');
+      if (!state.tdd) throw new Error('ld_red gibt es nur im TDD-Modus (/ld <aufgabe> 20m tdd).');
+      if (!state.testCommand) throw new Error('Kein testCommand: erst ld_begin mit testCommand aufrufen.');
+      const r = root ?? (await ensureRoot(ctx.cwd));
+      if (!r) throw new Error('Kein git-Repo.');
+      const lc = lockCheck(r, state.id);
+      if (lc.kind === 'held' || lc.kind === 'stale') throw new Error(`Die Sperre gehört einem anderen Lauf ("${lc.lock.goal}"). Frag den Nutzer.`);
+      const n = nextVersion(state);
+      const already = currentRed(state);
+      if (already) throw new Error(`v${n} ist schon rot (${already.commit.slice(0, 7)}). Jetzt bauen bis grün, dann ld_publish.`);
+      const files = params.files.map((f) => f.trim().replace(/^\.\//, '')).filter(Boolean);
+      if (files.length === 0) throw new Error('Gib die Testdateien an (files).');
+      const covers = (p: string) => files.some((f) => p === f || (f.endsWith('/') && p.startsWith(f)));
+      const junk = (p: string) => /(^|\/)(__pycache__|\.pytest_cache|node_modules)\/|\.pyc$|(^|\/)\.DS_Store$/.test(p);
+      const changed = (await changedPaths(exec, r)).filter((p) => !junk(p));
+      const outside = changed.filter((p) => !covers(p));
+      if (outside.length) {
+        throw new Error(`Rot-Schritt nur mit Testdateien: außerdem geändert sind ${outside.join(', ')}. Erst Tests, dann Code – diese Änderungen zurücknehmen oder als Testdateien angeben.`);
+      }
+      const inTests = changed.filter(covers);
+      if (inTests.length === 0) throw new Error(`Keine Änderungen in ${files.join(', ')} – der Test-Schreiber hat für v${n} noch nichts geschrieben.`);
+      const t = await runTests(exec, r, state.testCommand);
+      if (t.green) {
+        throw new Error(`Die Tests sind schon grün – sie verlangen nichts Neues für v${n}. Tests schärfen, bis sie das Fehlende prüfen.\n${t.tail}`);
+      }
+      const c = await commitPaths(exec, r, inTests, `ld: v${n} rot – ${params.summary?.trim() || 'Tests'}`);
+      if (c.error) throw new Error(`Rot-Commit fehlgeschlagen: ${c.error}`);
+      state.red = { version: n, commit: c.commit!, files: inTests, at: now() };
+      persist();
+      updateStatus(ctx);
+      return text(
+        `v${n} rot: ${inTests.length} Testdatei(en) committet (${c.commit!.slice(0, 7)}). Jetzt bauen bis grün, ohne diese Dateien zu ändern; dann ld_publish.\n${t.tail}`,
+        { version: n, commit: c.commit, files: inTests },
+      );
     },
   });
 
@@ -441,11 +500,14 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
     label: 'Live-Delivery: Version liefern',
     description:
       'Deliver the current working state as the next version: commits all changes and creates the git tag ld/v<n>. '
-      + 'Only call it when this state runs and was checked (tests, review). Open user feedback is marked as included.',
+      + 'Only call it when this state runs and was checked (tests, review). Open user feedback is marked as included. '
+      + 'In TDD mode it needs the red step (ld_red) of this version, runs the test command and only delivers when green.',
     promptSnippet: 'ld_publish: commit + tag the next runnable version',
     parameters: Type.Object({
       summary: Type.String({ description: 'One line: what this version can do / what changed' }),
       preview: Type.Optional(Type.String({ description: 'Command to run or open this version, e.g. "python todo.py --help" or "npm run dev"' })),
+      withoutTest: Type.Optional(Type.String({ description: 'TDD: deliver without a red step, with the reason (e.g. "nur Darstellung")' })),
+      testChangeReason: Type.Optional(Type.String({ description: 'TDD: why the red tests had to be changed (otherwise changed tests block delivery)' })),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       lastCtx = ctx;
@@ -460,21 +522,44 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
         );
       }
       const n = nextVersion(state);
+      let summary = params.summary.trim();
+      let testNote = '';
+      const red = currentRed(state);
+      const withoutTest = params.withoutTest?.trim() || undefined;
+      if (state.tdd) {
+        if (!state.testCommand) throw new Error('TDD: kein testCommand – erst ld_begin mit testCommand.');
+        if (!red && !withoutTest) {
+          throw new Error(`TDD: für v${n} fehlt der Rot-Schritt. Erst Tests schreiben (Test-Schreiber), ld_red, dann bauen. Reine Darstellung ohne sinnvollen Test: withoutTest: "<Grund>".`);
+        }
+        if (red) {
+          const touched = await changedSince(exec, r, red.commit, red.files);
+          if (touched.length && !params.testChangeReason?.trim()) {
+            throw new Error(`TDD: die roten Tests wurden geändert (${touched.join(', ')}). Ändere den Code, nicht die Tests – oder gib testChangeReason an und sag es dem Nutzer.`);
+          }
+          if (touched.length) summary += ` (Tests geändert: ${params.testChangeReason!.trim()})`;
+        }
+        const t = await runTests(exec, r, state.testCommand);
+        if (!t.green) throw new Error(`TDD: Tests nicht grün – v${n} wird nicht geliefert.\n${t.tail}`);
+        if (withoutTest && !red) summary += ` (ohne Test: ${withoutTest})`;
+        testNote = ` Tests grün: ${t.tail.split('\n').filter(Boolean).at(-1) ?? 'ok'}.`;
+      }
       // Diff against the previous version of this run, else against where the run started.
       const base = state.versions.at(-1)?.tag ?? state.baseCommit;
-      const res = await publishVersion(exec, r, n, params.summary.trim(), base);
+      const res = await publishVersion(exec, r, n, summary, base);
       if (!res.ok) throw new Error(`Veröffentlichen fehlgeschlagen: ${res.error}`);
       const open = openFeedback(state);
       for (const f of open) f.version = n;
       state.versions.push({
-        n, tag: res.tag!, summary: params.summary.trim(), commit: res.commit!, at: now(),
+        n, tag: res.tag!, summary, commit: res.commit!, at: now(),
         preview: params.preview?.trim() || undefined, diffstat: res.diffstat, feedbackIncluded: open.length,
+        ...(red ? { redCommit: red.commit } : {}), ...(state.tdd && !red && withoutTest ? { withoutTest } : {}),
       });
+      state.red = undefined;
       persist();
       updateStatus(ctx);
       const rest = remainingMs(state, now());
       return text(
-        `v${n} geliefert: ${res.tag} (${res.commit!.slice(0, 7)}${res.committed ? '' : ', ohne neue Änderungen'}). ${res.diffstat}.`
+        `v${n} geliefert: ${res.tag} (${res.commit!.slice(0, 7)}${res.committed ? '' : ', ohne neue Änderungen'}). ${res.diffstat}.${testNote}`
         + `${open.length ? ` ${open.length} Feedback als erledigt markiert.` : ''}`
         + ` Restbudget ${formatDuration(rest)}.`
         + (rest > 0 && !state.stopRequested ? ' Plane jetzt die nächste Version.' : ' Rufe jetzt ld_done auf.'),
@@ -646,7 +731,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       const highest = used.length ? Math.max(...used) : 0;
       if (highest > 0) say(`Repo hat schon Versionen bis v${highest}. Dieser Lauf startet bei v${highest + 1}; alte Tags bleiben unangetastet.`);
 
-      state = newRun(cmd.goal, cmd.budgetMs, now(), [], highest + 1, await headCommit(exec, r));
+      state = newRun(cmd.goal, cmd.budgetMs, now(), [], highest + 1, await headCommit(exec, r), cmd.tdd);
       nameSession(state.goal);
       writeLock(r, state);
       activitySinceContinue = false;
@@ -657,7 +742,9 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       pi.sendUserMessage(
         `/skill:live-delivery Live-Delivery-Lauf: ${state.goal}\nBudget: ${formatDuration(state.budgetMs)}.\n`
         + (state.firstVersion > 1 ? `Das Repo hat schon Versionen bis v${state.firstVersion - 1}; dieser Lauf beginnt bei v${state.firstVersion}. Benenne den Plan entsprechend (v${state.firstVersion}: …).\n` : '')
-        + `Arbeite nach dem Skill live-delivery: lege zuerst mit ld_begin den Versionsplan an (auch als Todos), dann baue v${state.firstVersion} so klein wie möglich und liefere sie mit ld_publish.`,
+        + (state.tdd
+          ? `TDD-Modus (Tests zuerst): lege mit ld_begin den Versionsplan (auch als Todos) und das testCommand an. Dann pro Version: Test-Schreiber-Subagent (siehe Skill, Abschnitt TDD), ld_red, bauen bis grün, ld_publish. Beginne mit v${state.firstVersion}, so klein wie möglich.`
+          : `Arbeite nach dem Skill live-delivery: lege zuerst mit ld_begin den Versionsplan an (auch als Todos), dann baue v${state.firstVersion} so klein wie möglich und liefere sie mit ld_publish.`),
         { expandPromptTemplates: true },
       );
     },
