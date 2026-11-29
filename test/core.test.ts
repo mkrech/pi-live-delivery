@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_BUDGET_MS, MAX_IDLE_CONTINUES, STATE_ENTRY, continueMessage, decideSettle, endsWithQuestion, formatDuration,
-  LOCK_STALE_MS, checkLock, isControlInput, lastAssistantText, newRun, parseLock, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
+  LOCK_STALE_MS, checkLock, currentPlanItem, panelLines, isControlInput, lastAssistantText, newRun, parseLock, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
   stateFromEntries, statusText, type SettleInput,
 } from '../src/core.ts';
 
@@ -223,4 +223,39 @@ test('promptSection carries the goal and no-screenshot rules', () => {
   const p = promptSection(newRun('Ziel', 20 * 60_000, 0), 0);
   assert.match(p, /Ziel mit ld_begin \(goal\) nachziehen/);
   assert.match(p, /Keine Bildschirmfotos/);
+});
+
+test('parseCommand: panel toggles or sets', () => {
+  assert.deepEqual(parseCommand('panel'), { kind: 'panel', on: undefined });
+  assert.deepEqual(parseCommand('panel off'), { kind: 'panel', on: false });
+  assert.deepEqual(parseCommand('panel an'), { kind: 'panel', on: true });
+});
+
+test('currentPlanItem finds the version being built by its "vN" prefix or position', () => {
+  const s = newRun('Z', 20 * 60_000, 0, ['v4: Tafel', 'v5: Live-Daten', 'v6: Logo'], 4);
+  assert.equal(currentPlanItem(s), 'v4: Tafel');
+  s.versions.push({ n: 4, tag: 'ld/v4', summary: 'x', commit: 'c', at: 0, feedbackIncluded: 0 });
+  assert.equal(currentPlanItem(s), 'v5: Live-Daten');
+  const plain = newRun('Z', 20 * 60_000, 0, ['Tafel', 'Live-Daten'], 4);
+  assert.equal(currentPlanItem(plain), 'Tafel');
+  const mismatch = newRun('Z', 20 * 60_000, 0, ['v1: alt'], 7);
+  assert.equal(currentPlanItem(mismatch), undefined);
+});
+
+test('panelLines: phase, last version, plan line and newest open feedback', () => {
+  const s = newRun('Z', 20 * 60_000, 0, ['v1: Tafel', 'v2: Live-Verspätungen und Gleiswechsel gelb'], 1);
+  assert.deepEqual(panelLines(s, 0), ['LD  baut v1 · noch keine Version · 20 Min übrig', '    Plan:     v1: Tafel']);
+  s.versions.push({ n: 1, tag: 'ld/v1', summary: 'x', commit: 'c', at: new Date(2026, 10, 29, 21, 59).getTime(), feedbackIncluded: 0 });
+  s.feedback.push({ at: 1, text: 'Logo oben rechts' }, { at: 2, text: 'Bitte mehr links direkt vor die Uhr' });
+  const l = panelLines(s, 7 * 60_000);
+  assert.equal(l[0], 'LD  baut v2 · zuletzt v1 (21:59) · 13 Min übrig');
+  assert.equal(l[1], '    Plan:     v2: Live-Verspätungen und Gleiswechsel gelb');
+  assert.equal(l[2], '    Feedback: „Bitte mehr links direkt vor die Uhr“ (+1 weitere)');
+  // long lines are cut to the panel width
+  s.feedback.push({ at: 3, text: 'x'.repeat(200) });
+  assert.ok(panelLines(s, 0).every((line) => line.length <= 80));
+  // wrap-up: no plan line, phase says it is closing
+  s.stopRequested = true;
+  assert.match(panelLines(s, 0)[0], /^LD  schließt ab nach v1/);
+  assert.equal(panelLines(s, 0).some((line) => line.includes('Plan:')), false);
 });
