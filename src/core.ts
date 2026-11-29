@@ -225,6 +225,7 @@ export function promptSection(s: RunState, now: number): string {
     `Offenes Feedback: ${openFeedback(s).length}.`,
     'Arbeitsweise (Details im Skill `live-delivery`):',
     `- Die erste Version (v${s.firstVersion}) so klein wie möglich, aber lauffähig. Jede weitere Version auf Basis der echten Ergebnisse und des Feedbacks.`,
+    '- Jede Version bringt sichtbaren Fortschritt (neue Fähigkeit, umgesetztes Feedback, behobener Fehler). Kleinkram sammeln und mit der nächsten echten Version liefern, keine Mini-Versionen.',
     '- Versionsplan als Todos (todo_write), eine Version pro Eintrag.',
     '- Jede Version: bauen, testen, vor ld_publish einen Reviewer-Subagent den Diff prüfen lassen (sofern subagent verfügbar). Reviewer ohne `isolate`, mit `cwd` im Repo: die neue Version liegt noch unkommittet im Arbeitsstand.',
     '- Liefern nur mit ld_publish (commit + tag). Nicht selbst committen oder taggen, ld/*-Tags nie löschen oder verschieben.',

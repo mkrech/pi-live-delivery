@@ -34,6 +34,12 @@ schaut zu, probiert Versionen aus und schreibt Feedback ins Fenster. Die Erweite
 - `ld/*`-Tags nie löschen, verschieben oder überschreiben, auch nicht aus früheren Läufen. Meldet
   `ld_publish` einen Tag-Konflikt: `ld_status` aufrufen und den Nutzer fragen.
 - Nie eine kaputte Version liefern. Lieber weniger Umfang.
+- Jede Version bringt **sichtbaren Fortschritt**: eine neue Fähigkeit, ein umgesetztes Feedback
+  oder ein behobener echter Fehler. Kleinkram (README, Formatierung, Aliase, Testpolitur)
+  sammelst du und lieferst ihn mit der nächsten echten Version. Bleibt am Ende nur Kleinkram:
+  einmal gesammelt liefern (mit Review, wenn das Budget reicht), dann `ld_done`.
+- Reicht das Budget nicht mehr für Bauen, Review und Lieferung einer echten Version: nichts
+  Neues anfangen, sondern abschließen.
 - Feedback des Nutzers hat Vorrang vor dem ursprünglichen Plan. Passt es nicht in die
   laufende Version, plane es für die nächste ein und sag das kurz.
 - Bei echten Entscheidungen, die nur der Nutzer treffen kann: kurz fragen (Frage am Ende
