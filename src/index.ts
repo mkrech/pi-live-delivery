@@ -7,16 +7,19 @@
  *   is over or /ld stop was requested. It never overrides another extension's continuation, an
  *   aborted run, or a turn that ended with a question to the user.
  * - State is persisted as session custom entries (survives /resume) and mirrored to .ld/state.json.
+ * - One run per working tree: `.ld/lock` (run id, session, pid, heartbeat) keeps a second pi session
+ *   in the same checkout from starting a run whose commits would pick up the other run's files.
  * - Inside pier worker terminals (PI_HERDR_SUBAGENT=1) the extension stays completely passive.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
-  CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
+  CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, checkLock, heldMessage, parseLock, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
   isControlInput, lastAssistantText, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
-  remainingMs, stateFromEntries, statusText, wrapupMessage, type RunState,
+  remainingMs, stateFromEntries, statusText, wrapupMessage, type LockCheck, type RunLock, type RunState,
 } from './core.ts';
 import { checkRepo, commitAll, excludeStateDir, headCommit, initRepo, listVersionTags, publishVersion, worktreeFor, type ExecLike } from './git.ts';
 
@@ -43,7 +46,13 @@ function text(t: string, details: Record<string, unknown> = {}) {
   return { content: [{ type: 'text' as const, text: t }], details };
 }
 
-export default function liveDelivery(pi: ExtensionAPI): void {
+/** Test seams; pi calls the extension with `pi` only. */
+export interface LiveDeliveryDeps {
+  /** Process id written into the lock (tests simulate two pi processes in one). */
+  pid?: number;
+}
+
+export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = {}): void {
   // Workers spawned by pier are delegated sub-tasks: they must not get their own run loop.
   if (process.env.PI_HERDR_SUBAGENT === '1') return;
 
@@ -78,7 +87,79 @@ export default function liveDelivery(pi: ExtensionAPI): void {
   function persist(): void {
     if (!state) return;
     pi.appendEntry(STATE_ENTRY, state);
+    // Never overwrite the mirror or lock of a run that took over this working tree.
+    const c = root ? lockCheck(root, state.id) : undefined;
+    if (c && (c.kind === 'held' || c.kind === 'stale')) return;
     mirror();
+    heartbeat();
+  }
+
+  // ── run lock ───────────────────────────────────────────────────────────────
+
+  const host = hostname();
+  const pid = deps.pid ?? process.pid;
+
+  function sessionId(ctx: ExtensionContext | undefined = lastCtx): string | undefined {
+    try {
+      return ctx?.sessionManager.getSessionId?.();
+    } catch {
+      return undefined;
+    }
+  }
+
+  function lockFile(r: string): string {
+    return join(r, '.ld', 'lock');
+  }
+
+  function readLock(r: string): RunLock | undefined {
+    try {
+      return parseLock(readFileSync(lockFile(r), 'utf8'));
+    } catch {
+      return undefined;
+    }
+  }
+
+  function pidAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === 'EPERM';
+    }
+  }
+
+  function lockCheck(r: string, runId?: string): LockCheck {
+    return checkLock(readLock(r), { runId, sessionId: sessionId(), pid, host }, now(), pidAlive);
+  }
+
+  function writeLock(r: string, s: RunState): void {
+    try {
+      mkdirSync(join(r, '.ld'), { recursive: true });
+      const prev = readLock(r);
+      const lock: RunLock = {
+        runId: s.id, sessionId: sessionId(), pid, host, goal: s.goal,
+        startedAt: prev?.runId === s.id ? prev.startedAt : now(), heartbeat: now(),
+      };
+      writeFileSync(lockFile(r), JSON.stringify(lock, null, 2) + '\n');
+    } catch {
+      /* without a writable .ld/ there is no lock; publishing still works */
+    }
+  }
+
+  function releaseLock(r: string | undefined, runId: string): void {
+    if (!r || readLock(r)?.runId !== runId) return;
+    try {
+      rmSync(lockFile(r), { force: true });
+    } catch {
+      /* a leftover lock turns stale on its own */
+    }
+  }
+
+  /** Refresh this run's lock (also after /resume in a new pi process); never touches another run's lock. */
+  function heartbeat(): void {
+    if (!isActive(state) || !root) return;
+    const c = lockCheck(root, state.id);
+    if (c.kind === 'own' || c.kind === 'free') writeLock(root, state);
   }
 
   function updateStatus(ctx: ExtensionContext | undefined = lastCtx): void {
@@ -120,6 +201,7 @@ export default function liveDelivery(pi: ExtensionAPI): void {
     if (ticker) return;
     ticker = setInterval(() => {
       updateStatus();
+      heartbeat();
       enforceBudget();
     }, 30_000);
     ticker.unref?.();
@@ -139,7 +221,10 @@ export default function liveDelivery(pi: ExtensionAPI): void {
     }
     activitySinceContinue = false;
     idleContinues = 0;
-    if (isActive(state)) startTicker();
+    if (isActive(state)) {
+      startTicker();
+      void ensureRoot(ctx.cwd).then(() => heartbeat(), () => undefined);
+    }
     updateStatus(ctx);
   }
 
@@ -158,6 +243,7 @@ export default function liveDelivery(pi: ExtensionAPI): void {
     state.fazit = fazit;
     state.endedAt = now();
     persist();
+    releaseLock(root, state.id);
     stopTicker();
     updateStatus();
   }
@@ -254,15 +340,22 @@ export default function liveDelivery(pi: ExtensionAPI): void {
     async execute(_id, params, _signal, _onUpdate, ctx) {
       lastCtx = ctx;
       let highestExisting = 0;
+      let lockNote = '';
       if (!isActive(state)) {
         if (!params.goal) throw new Error('Kein aktiver Lauf: gib goal an (oder der Nutzer startet mit /ld).');
         const ms = params.budget ? parseDuration(params.budget) : DEFAULT_BUDGET_MS;
         if (!ms) throw new Error(`Budget "${params.budget}" nicht lesbar (Beispiele: 20m, 1h30m).`);
         const r0 = await ensureRoot(ctx.cwd);
+        if (r0) {
+          const lc = lockCheck(r0);
+          if (lc.kind === 'held') throw new Error(heldMessage(lc.lock, now()));
+          if (lc.kind === 'stale') lockNote = `\nHinweis: verwaiste Sperre eines früheren Laufs ("${lc.lock.goal}") übernommen – ${lc.reason}.`;
+        }
         const used = r0 ? await listVersionTags(exec, r0) : [];
         highestExisting = used.length ? Math.max(...used) : 0;
         const base = r0 ? await headCommit(exec, r0) : undefined;
         state = newRun(params.goal, ms, now(), params.plan, highestExisting + 1, base);
+        if (r0) writeLock(r0, state);
         startTicker();
       } else {
         state.plan = params.plan;
@@ -275,7 +368,7 @@ export default function liveDelivery(pi: ExtensionAPI): void {
       const numbering = highestExisting > 0
         ? `\nDas Repo hat schon Versionen bis v${highestExisting}; dieser Lauf startet bei v${state.firstVersion}, alte Tags bleiben unangetastet.`
         : '';
-      return text(`Plan gespeichert (${state.plan.length} Versionen). Restbudget ${formatDuration(remainingMs(state, now()))}. Nächste: v${nextVersion(state)}.${numbering}${gitNote}`, { plan: state.plan });
+      return text(`Plan gespeichert (${state.plan.length} Versionen). Restbudget ${formatDuration(remainingMs(state, now()))}. Nächste: v${nextVersion(state)}.${numbering}${lockNote}${gitNote}`, { plan: state.plan });
     },
   });
 
@@ -295,6 +388,13 @@ export default function liveDelivery(pi: ExtensionAPI): void {
       if (!isActive(state)) throw new Error('Kein aktiver Live-Delivery-Lauf (starten mit /ld oder ld_begin).');
       const r = root ?? (await ensureRoot(ctx.cwd));
       if (!r) throw new Error('Kein git-Repo – ld_publish braucht git. Frag den Nutzer nach `git init`.');
+      const lc = lockCheck(r, state.id);
+      if (lc.kind === 'held' || lc.kind === 'stale') {
+        throw new Error(
+          `Nicht geliefert: die Sperre in diesem Repo gehört inzwischen einem anderen Lauf ("${lc.lock.goal}", Session ${lc.lock.sessionId ?? 'unbekannt'}). `
+          + 'Ein Commit jetzt würde dessen Dateien mitnehmen. Hör auf und frag den Nutzer, wie es weitergehen soll.',
+        );
+      }
       const n = nextVersion(state);
       // Diff against the previous version of this run, else against where the run started.
       const base = state.versions.at(-1)?.tag ?? state.baseCommit;
@@ -439,6 +539,13 @@ export default function liveDelivery(pi: ExtensionAPI): void {
       }
       const r = repo.root!;
       await ensureRoot(r);
+      // Check the lock before anything is committed: the base commit would take the other run's files.
+      const lc = lockCheck(r);
+      if (lc.kind === 'held') return say(heldMessage(lc.lock, now()), 'error');
+      if (lc.kind === 'stale') {
+        const ok = ctx.hasUI && (await ctx.ui.confirm('Verwaiste Sperre', `Im Repo liegt die Sperre eines anderen Laufs ("${lc.lock.goal}"), aber ${lc.reason}. Sperre übernehmen und neu starten?`));
+        if (!ok) return say('Abgebrochen – die Sperre bleibt. Löschen von Hand: rm .ld/lock', 'warning');
+      }
       if (!repo.hasHead || repo.dirty) {
         const why = repo.hasHead ? 'Es gibt nicht committete Änderungen (Worker in Worktrees sehen sie nicht).' : 'Es gibt noch keinen Commit (Worktrees brauchen einen).';
         const ok = ctx.hasUI && (await ctx.ui.confirm('Ausgangsstand committen?', `${why} Jetzt alles als "ld: Ausgangsstand" committen?`));
@@ -463,6 +570,7 @@ export default function liveDelivery(pi: ExtensionAPI): void {
       if (highest > 0) say(`Repo hat schon Versionen bis v${highest}. Dieser Lauf startet bei v${highest + 1}; alte Tags bleiben unangetastet.`);
 
       state = newRun(cmd.goal, cmd.budgetMs, now(), [], highest + 1, await headCommit(exec, r));
+      writeLock(r, state);
       activitySinceContinue = false;
       idleContinues = 0;
       persist();

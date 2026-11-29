@@ -56,6 +56,7 @@ die nächste Version ein und wird beim nächsten `ld_publish` als erledigt marki
 | Abschluss | Budget um oder `/ld stop`: genau eine Abschluss-Nachricht, danach endet der Lauf. Arbeitet der Agent über das Budget hinaus, wird sie nach dem nächsten Tool-Aufruf als Steer eingespielt |
 | Prompt | Während eines Laufs: Ziel, Restbudget, Arbeitsweise im Systemprompt |
 | Zustand | Session-Einträge (übersteht `/resume`), Kopie in `.ld/state.json` (nie committet) |
+| Sperre | Ein Lauf pro Arbeitsstand: `.ld/lock` (Lauf, Session, Prozess, Lebenszeichen). Eine zweite pi-Session im selben Checkout kann keinen Lauf starten und `ld_publish` liefert nicht, wenn ein anderer Lauf die Sperre hat. Verwaiste Sperren (Prozess beendet oder 10 Min ohne Lebenszeichen) übernimmt `/ld` nach Rückfrage. Parallel arbeiten: eigener Worktree |
 
 Schutzregeln beim Weitermachen:
 

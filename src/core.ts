@@ -283,3 +283,72 @@ export function lastAssistantText(messages: readonly unknown[] | undefined): str
   }
   return '';
 }
+
+// ── run lock: one live-delivery run per working tree ─────────────────────────
+
+/** A lock without heartbeat for this long counts as abandoned. */
+export const LOCK_STALE_MS = 10 * 60_000;
+
+/** Content of `.ld/lock` in the repo root (one per working tree). */
+export interface RunLock {
+  runId: string;
+  sessionId?: string;
+  pid: number;
+  host: string;
+  goal: string;
+  startedAt: number;
+  heartbeat: number;
+}
+
+export interface LockOwner {
+  /** Run id of the caller; undefined when it is about to start a new run. */
+  runId?: string;
+  sessionId?: string;
+  pid: number;
+  host: string;
+}
+
+export type LockCheck =
+  | { kind: 'free' }
+  | { kind: 'own' }
+  | { kind: 'held'; lock: RunLock }
+  | { kind: 'stale'; lock: RunLock; reason: string };
+
+/**
+ * Decide what an existing lock means for the caller. `pidAlive` is injected so the rule is
+ * testable; it is only consulted for locks written on the same host.
+ */
+export function checkLock(lock: RunLock | undefined, me: LockOwner, now: number, pidAlive: (pid: number) => boolean): LockCheck {
+  if (!lock) return { kind: 'free' };
+  if (me.runId && lock.runId === me.runId) return { kind: 'own' };
+  if (lock.host === me.host) {
+    // pi runs one session at a time: a lock of this very process from another session is left over.
+    if (lock.pid === me.pid && lock.sessionId !== me.sessionId) return { kind: 'stale', lock, reason: 'die Session ist in diesem pi nicht mehr aktiv' };
+    if (lock.pid !== me.pid && !pidAlive(lock.pid)) return { kind: 'stale', lock, reason: 'der pi-Prozess läuft nicht mehr' };
+  }
+  if (now - lock.heartbeat > LOCK_STALE_MS) {
+    return { kind: 'stale', lock, reason: `kein Lebenszeichen seit ${formatDuration(now - lock.heartbeat)}` };
+  }
+  return { kind: 'held', lock };
+}
+
+/** Parse `.ld/lock`; anything unreadable counts as no lock. */
+export function parseLock(raw: string | undefined): RunLock | undefined {
+  if (!raw) return undefined;
+  try {
+    const l = JSON.parse(raw) as Partial<RunLock>;
+    if (typeof l.runId !== 'string' || typeof l.pid !== 'number' || typeof l.heartbeat !== 'number') return undefined;
+    return { goal: '', host: '', startedAt: l.heartbeat, ...l } as RunLock;
+  } catch {
+    return undefined;
+  }
+}
+
+export function heldMessage(lock: RunLock, now: number): string {
+  return [
+    `In diesem Repo läuft schon ein Live-Delivery-Lauf: "${lock.goal}"`,
+    `(Session ${lock.sessionId ?? 'unbekannt'}, pi-Prozess ${lock.pid}, gestartet vor ${formatDuration(now - lock.startedAt)}).`,
+    'Zwei Läufe im selben Arbeitsstand würden sich gegenseitig in die Commits schreiben.',
+    'Beende den anderen Lauf dort mit /ld stop, oder arbeite parallel in einem eigenen Worktree (git worktree add …).',
+  ].join(' ');
+}

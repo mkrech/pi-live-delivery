@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_BUDGET_MS, MAX_IDLE_CONTINUES, STATE_ENTRY, continueMessage, decideSettle, endsWithQuestion, formatDuration,
-  isControlInput, lastAssistantText, newRun, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
+  LOCK_STALE_MS, checkLock, isControlInput, lastAssistantText, newRun, parseLock, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
   stateFromEntries, statusText, type SettleInput,
 } from '../src/core.ts';
 
@@ -191,4 +191,30 @@ test('isControlInput: bare "go on" words are not feedback', () => {
   for (const t of ['weiter mit Tags', 'ja', 'nein', 'Variante A', 'ok, aber bitte mit Tests', 'Telefonnummern mit Vorwahl']) {
     assert.equal(isControlInput(t), false, t);
   }
+});
+
+test('checkLock: free, own, held, and the three ways a lock turns stale', () => {
+  const now = 1_000_000_000;
+  const lock = { runId: 'r1', sessionId: 's1', pid: 100, host: 'h', goal: 'G', startedAt: now, heartbeat: now };
+  const alive = () => true;
+  const dead = () => false;
+  assert.deepEqual(checkLock(undefined, { pid: 1, host: 'h' }, now, alive), { kind: 'free' });
+  assert.equal(checkLock(lock, { runId: 'r1', pid: 999, host: 'x' }, now, dead).kind, 'own');
+  assert.equal(checkLock(lock, { sessionId: 's2', pid: 200, host: 'h' }, now, alive).kind, 'held');
+  // same pi process, other session: the old session is no longer running here
+  assert.equal(checkLock(lock, { sessionId: 's2', pid: 100, host: 'h' }, now, alive).kind, 'stale');
+  // same host, process gone
+  assert.equal(checkLock(lock, { sessionId: 's2', pid: 200, host: 'h' }, now, dead).kind, 'stale');
+  // other host: pid cannot be checked, only the heartbeat counts
+  assert.equal(checkLock(lock, { pid: 200, host: 'other' }, now, dead).kind, 'held');
+  const old = checkLock(lock, { pid: 200, host: 'other' }, now + LOCK_STALE_MS + 1, dead);
+  assert.equal(old.kind, 'stale');
+  assert.match((old as { reason: string }).reason, /kein Lebenszeichen/);
+});
+
+test('parseLock ignores garbage', () => {
+  assert.equal(parseLock(undefined), undefined);
+  assert.equal(parseLock('kaputt'), undefined);
+  assert.equal(parseLock('{"runId":1}'), undefined);
+  assert.equal(parseLock('{"runId":"r","pid":1,"heartbeat":2}')?.runId, 'r');
 });

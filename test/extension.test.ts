@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import liveDelivery from '../src/index.ts';
@@ -16,7 +17,7 @@ const gitEnv = {
 
 type Handler = (event: any, ctx: any) => any;
 
-function harness(cwd: string, opts: { confirm?: boolean } = {}) {
+function harness(cwd: string, opts: { confirm?: boolean; sessionId?: string } = {}) {
   const handlers = new Map<string, Handler[]>();
   const tools = new Map<string, any>();
   const commands = new Map<string, any>();
@@ -29,7 +30,7 @@ function harness(cwd: string, opts: { confirm?: boolean } = {}) {
   const ctx = {
     cwd,
     hasUI: true,
-    sessionManager: { getBranch: () => entries },
+    sessionManager: { getBranch: () => entries, getSessionId: () => opts.sessionId ?? 'sess-test' },
     isIdle: () => idle,
     ui: {
       notify: (m: string) => notes.push(m),
@@ -357,5 +358,103 @@ test('budget over while the agent keeps working: wrap-up is steered in once, the
     const last = h.entries.filter((e) => e.customType === STATE_ENTRY).at(-1).data;
     assert.equal(last.done, true);
   });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function lockedRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'ld-lock-'));
+  spawnSync('git', ['init', '-q'], { cwd: dir, env: gitEnv });
+  spawnSync('git', ['commit', '-q', '--allow-empty', '-m', 'base'], { cwd: dir, env: gitEnv });
+  return dir;
+}
+
+const readLockFile = (dir: string) => JSON.parse(readFileSync(join(dir, '.ld/lock'), 'utf8'));
+const commitCount = (dir: string) => Number(spawnSync('git', ['rev-list', '--count', 'HEAD'], { cwd: dir, env: gitEnv, encoding: 'utf8' }).stdout.trim());
+
+test('lock: a second session in the same repo cannot start a run until the first one ends', async () => {
+  const dir = lockedRepo();
+  const a = harness(dir, { sessionId: 'sess-a' });
+  liveDelivery(a.pi, { pid: process.pid });
+  await a.emit('session_start', { reason: 'startup' });
+  await a.command('Lauf A 20m');
+  assert.equal(readLockFile(dir).sessionId, 'sess-a');
+  assert.equal(readLockFile(dir).goal, 'Lauf A');
+
+  // B has uncommitted work of A lying around: it must not even commit a base state
+  writeFileSync(join(dir, 'a-halbfertig.txt'), 'wip');
+  // a second, live pi process (the parent of this test runner stands in for it)
+  const b = harness(dir, { sessionId: 'sess-b' });
+  liveDelivery(b.pi, { pid: process.ppid });
+  await b.emit('session_start', { reason: 'startup' });
+  await b.command('Lauf B 20m');
+  assert.match(b.notes.at(-1) ?? '', /läuft schon ein Live-Delivery-Lauf: "Lauf A"/);
+  assert.match(b.notes.at(-1) ?? '', /eigenen Worktree/);
+  assert.equal(b.sentUser.length, 0);
+  assert.equal(commitCount(dir), 1);
+  await assert.rejects(b.tool('ld_begin', { goal: 'Lauf B', plan: ['v1'] }), /läuft schon/);
+
+  // A delivers normally, ends, and releases the lock
+  const p = await a.tool('ld_publish', { summary: 'eins' });
+  assert.match(p.content[0].text, /^v1 geliefert/);
+  await a.tool('ld_done', { fazit: 'fertig' });
+  assert.equal(existsSync(join(dir, '.ld/lock')), false);
+
+  await b.command('Lauf B 20m');
+  assert.equal(b.sentUser.length, 1);
+  assert.equal(readLockFile(dir).sessionId, 'sess-b');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('lock: an abandoned lock can be taken over after confirmation', async () => {
+  const dir = lockedRepo();
+  mkdirSync(join(dir, '.ld'), { recursive: true });
+  const dead = { runId: 'ld-alt', sessionId: 'sess-alt', pid: 2_147_483_000, host: hostname(), goal: 'Alter Lauf', startedAt: Date.now(), heartbeat: Date.now() };
+  writeFileSync(join(dir, '.ld/lock'), JSON.stringify(dead));
+
+  const no = harness(dir, { sessionId: 'sess-n', confirm: false });
+  liveDelivery(no.pi);
+  await no.command('Neu 10m');
+  assert.match(no.notes.at(-1) ?? '', /Sperre bleibt/);
+  assert.equal(readLockFile(dir).runId, 'ld-alt');
+
+  const yes = harness(dir, { sessionId: 'sess-y' });
+  liveDelivery(yes.pi);
+  await yes.command('Neu 10m');
+  assert.equal(yes.sentUser.length, 1);
+  assert.equal(readLockFile(dir).sessionId, 'sess-y');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('lock: ld_publish refuses when another run took over the working tree', async () => {
+  const dir = lockedRepo();
+  const a = harness(dir, { sessionId: 'sess-a' });
+  liveDelivery(a.pi);
+  await a.command('Lauf A 20m');
+  const other = { runId: 'ld-fremd', sessionId: 'sess-x', pid: 1, host: 'anderer-rechner', goal: 'Fremder Lauf', startedAt: Date.now(), heartbeat: Date.now() };
+  writeFileSync(join(dir, '.ld/lock'), JSON.stringify(other));
+  writeFileSync(join(dir, 'x.txt'), 'x');
+  await assert.rejects(a.tool('ld_publish', { summary: 'eins' }), /Nicht geliefert.*Fremder Lauf/);
+  assert.notEqual(spawnSync('git', ['rev-parse', '-q', '--verify', 'refs/tags/ld/v1'], { cwd: dir, env: gitEnv }).status, 0);
+  // A's own bookkeeping must not overwrite the other run's lock
+  await a.emit('input', { text: 'Feedback', source: 'interactive' });
+  assert.equal(readLockFile(dir).runId, 'ld-fremd');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('lock: resuming the same run keeps its lock and can publish', async () => {
+  const dir = lockedRepo();
+  const a = harness(dir, { sessionId: 'sess-a' });
+  liveDelivery(a.pi);
+  await a.command('Lauf A 20m');
+  const runId = readLockFile(dir).runId;
+  // new pi process for the same session: same entries, same session id
+  const a2 = harness(dir, { sessionId: 'sess-a' });
+  a2.entries.push(...a.entries);
+  liveDelivery(a2.pi);
+  await a2.emit('session_start', { reason: 'resume' });
+  writeFileSync(join(dir, 'y.txt'), 'y');
+  const p = await a2.tool('ld_publish', { summary: 'nach resume' });
+  assert.match(p.content[0].text, /^v1 geliefert/);
+  assert.equal(readLockFile(dir).runId, runId);
   rmSync(dir, { recursive: true, force: true });
 });
