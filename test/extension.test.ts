@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import liveDelivery from '../src/index.ts';
 import { STATE_ENTRY } from '../src/core.ts';
+import { fakeExtension, touchLater } from './fixtures.ts';
 
 const gitEnv = {
   ...process.env,
@@ -456,5 +457,32 @@ test('lock: resuming the same run keeps its lock and can publish', async () => {
   const p = await a2.tool('ld_publish', { summary: 'nach resume' });
   assert.match(p.content[0].text, /^v1 geliefert/);
   assert.equal(readLockFile(dir).runId, runId);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('loaded version: shown in /ld status; a changed extension asks before starting a run', async () => {
+  const ext = fakeExtension('9.9.9');
+  const dir = lockedRepo();
+  const h = harness(dir, { confirm: false });
+  liveDelivery(h.pi, { extensionDir: ext });
+  await h.command('status');
+  assert.match(h.notes.at(-1) ?? '', /pi-live-delivery 9\.9\.9/);
+  assert.doesNotMatch(h.notes.at(-1) ?? '', /geändert/);
+
+  touchLater(join(ext, 'src/index.ts'), 'export const neu = 1;\n');
+  await h.command('status');
+  assert.match(h.notes.at(-1) ?? '', /⚠ live-delivery wurde geändert/);
+  await h.command('Lauf 10m');
+  assert.match(h.notes.at(-1) ?? '', /pi neu starten/);
+  assert.equal(h.sentUser.length, 0);
+
+  const yes = harness(dir);
+  liveDelivery(yes.pi, { extensionDir: ext });
+  const t = new Date(Date.now() + 60_000);
+  writeFileSync(join(ext, 'src/noch-neuer.ts'), 'export {};\n');
+  utimesSync(join(ext, 'src/noch-neuer.ts'), t, t);
+  await yes.command('Lauf 10m');
+  assert.equal(yes.sentUser.length, 1);
+  rmSync(ext, { recursive: true, force: true });
   rmSync(dir, { recursive: true, force: true });
 });

@@ -21,6 +21,7 @@ import {
   isControlInput, lastAssistantText, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
   remainingMs, stateFromEntries, statusText, wrapupMessage, type LockCheck, type RunLock, type RunState,
 } from './core.ts';
+import { EXTENSION_DIR, formatBuild, readBuildInfo, staleWarning } from './build-info.ts';
 import { checkRepo, commitAll, excludeStateDir, headCommit, initRepo, listVersionTags, publishVersion, worktreeFor, type ExecLike } from './git.ts';
 
 const STATUS_KEY = 'live-delivery';
@@ -50,11 +51,17 @@ function text(t: string, details: Record<string, unknown> = {}) {
 export interface LiveDeliveryDeps {
   /** Process id written into the lock (tests simulate two pi processes in one). */
   pid?: number;
+  /** Folder of the extension package, for the loaded-version check. */
+  extensionDir?: string;
 }
 
 export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = {}): void {
   // Workers spawned by pier are delegated sub-tasks: they must not get their own run loop.
   if (process.env.PI_HERDR_SUBAGENT === '1') return;
+
+  // What pi loaded now; compared with the files on disk when a run starts.
+  const extensionDir = deps.extensionDir ?? EXTENSION_DIR;
+  const loaded = readBuildInfo(extensionDir);
 
   let state: RunState | undefined;
   let root: string | undefined;
@@ -354,6 +361,8 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
         const used = r0 ? await listVersionTags(exec, r0) : [];
         highestExisting = used.length ? Math.max(...used) : 0;
         const base = r0 ? await headCommit(exec, r0) : undefined;
+        const stale = staleWarning(loaded, extensionDir);
+        if (stale) lockNote += `\nHinweis für den Nutzer: ${stale}`;
         state = newRun(params.goal, ms, now(), params.plan, highestExisting + 1, base);
         if (r0) writeLock(r0, state);
         startTicker();
@@ -467,8 +476,10 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       };
       const cmd = parseCommand(args);
 
-      if (cmd.kind === 'help') return say(HELP);
-      if (cmd.kind === 'status') return say(statusText(state, now()));
+      const stale = staleWarning(loaded, extensionDir);
+      const build = `${formatBuild(loaded)}${stale ? `\n⚠ ${stale}` : ''}`;
+      if (cmd.kind === 'help') return say(`${HELP}\n\n${build}`);
+      if (cmd.kind === 'status') return say(`${statusText(state, now())}\n\n${build}`, stale ? 'warning' : 'info');
 
       if (cmd.kind === 'budget') {
         if (!isActive(state)) return say('Kein aktiver Lauf.', 'warning');
@@ -522,7 +533,15 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       }
 
       // start
-      if (!cmd.goal) return say(HELP);
+      if (!cmd.goal) return say(`${HELP}\n\n${build}`);
+      if (stale) {
+        if (ctx.hasUI) {
+          const ok = await ctx.ui.confirm('Alter Stand geladen', `${stale}\n\nTrotzdem mit dem geladenen Stand starten?`);
+          if (!ok) return say('Abgebrochen. pi neu starten, dann /ld erneut.', 'warning');
+        } else {
+          say(stale, 'warning');
+        }
+      }
       if (isActive(state)) {
         const replace = ctx.hasUI && (await ctx.ui.confirm('Live-Delivery', `Es läuft schon: "${state.goal}". Beenden und neu starten?`));
         if (!replace) return say('Abgebrochen – der laufende Lauf bleibt.', 'warning');

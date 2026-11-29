@@ -30,7 +30,7 @@ Deinstallieren: `pi remove <pfad>/live-delivery`.
 | Befehl | Wirkung |
 |---|---|
 | `/ld <aufgabe> [20m]` | Lauf starten. Prüft git (bietet `git init` und einen Ausgangs-Commit an) |
-| `/ld status` | Restbudget, Plan, Versionen, offenes Feedback |
+| `/ld status` | Restbudget, Plan, Versionen, offenes Feedback, geladener Stand der Erweiterung (`pi-live-delivery 0.1.0 (84ea50d)`, `+` = nicht committet) |
 | `/ld budget 30m` | Gesamtbudget ändern |
 | `/ld stop` | Abschluss anfordern: letzte Version, dann `ld_done` |
 | `/ld versions` | gelieferte Versionen |
@@ -57,6 +57,7 @@ die nächste Version ein und wird beim nächsten `ld_publish` als erledigt marki
 | Prompt | Während eines Laufs: Ziel, Restbudget, Arbeitsweise im Systemprompt |
 | Zustand | Session-Einträge (übersteht `/resume`), Kopie in `.ld/state.json` (nie committet) |
 | Sperre | Ein Lauf pro Arbeitsstand: `.ld/lock` (Lauf, Session, Prozess, Lebenszeichen). Eine zweite pi-Session im selben Checkout kann keinen Lauf starten und `ld_publish` liefert nicht, wenn ein anderer Lauf die Sperre hat. Verwaiste Sperren (Prozess beendet oder 10 Min ohne Lebenszeichen) übernimmt `/ld` nach Rückfrage. Parallel arbeiten: eigener Worktree |
+| Geladener Stand | pi lädt die Erweiterung nur beim Start. Sind die Dateien seitdem geändert, warnt `/ld status`, und `/ld` fragt vor dem Start nach. Nach Änderungen pi in **allen** Tabs neu starten |
 
 Schutzregeln beim Weitermachen:
 
@@ -84,6 +85,7 @@ npm run typecheck  # tsc gegen die pi-Typen
 |---|---|
 | `src/core.ts` | reine Logik: Zustand, Budget, Weiter-Entscheidung, Texte |
 | `src/git.ts` | git: Repo-Prüfung, Commit, Tag, Worktree |
+| `src/build-info.ts` | geladener Stand: Version, Commit, Änderungen seit dem Start von pi |
 | `src/index.ts` | Verdrahtung mit pi: Befehl, Tools, Hooks |
 | `ld-briefing.md` | Vorgeschichte, Entscheidungen, offene Punkte |
 
