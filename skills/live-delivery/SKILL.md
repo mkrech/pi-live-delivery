@@ -75,8 +75,9 @@ den Rot-Schritt der Version und grüne Tests.
       unabhängig.
    2. Liefert er **FRAGEN**: **alle** dem Nutzer vorlegen, als Frage am Ende deiner Antwort
       (z. B. „Soll 200+10% gleich 220 oder 200,1 sein?“), und **auf die Antwort warten** – nicht
-      selbst entscheiden, nicht mit einer Annahme weiterbauen. Die Antwort mit `subagent send`
-      an den Test-Schreiber geben, damit er die Tests ergänzt. Sagt der Nutzer „egal“ oder
+      selbst entscheiden, nicht mit einer Annahme weiterbauen. Die Antworten des Nutzers
+      **wörtlich** mit `subagent send` an den Test-Schreiber geben (Frage + Antwort, ohne eigene
+      Beispiele, Umrechnungen oder Zusammenfassungen), damit er die Tests ergänzt. Sagt der Nutzer „egal“ oder
       „entscheide du“, bleibt der Fall ungetestet und steht im Fazit.
    3. **`ld_red`** mit seinen Testdateien, erst wenn keine Frage mehr offen ist. Lehnt `ld_red` ab, weil die Tests schon grün sind:
       Test-Schreiber nachschärfen lassen.
@@ -106,8 +107,11 @@ subagent spawn
            öffentliche Schnittstelle), nicht interne Details. Leite Seiteneffekte um
            (Dateien, HOME, Umgebungsvariablen in temporäre Verzeichnisse) – Tests dürfen nichts
            außerhalb des Repos verändern. Führe '<testCommand>' aus und zeige, dass die neuen
-           Tests rot sind. Ist eine Anforderung mehrdeutig, entscheide nicht, sondern liste sie
-           unter FRAGEN. Antworte mit: DATEIEN, ROT (welche Tests, Ausgabe), FRAGEN."
+           Tests rot sind. Ist eine Anforderung mehrdeutig, entscheide nicht und teste sie nicht,
+           sondern liste sie unter FRAGEN. Frag NICHT selbst (kein ask_user_question, nicht auf
+           eine Antwort warten) – deine Fragen stellt der Haupt-Agent dem Nutzer; die Antworten
+           bekommst du danach. Beende deine Arbeit mit dem Bericht:
+           DATEIEN, ROT (welche Tests, Ausgabe), FRAGEN."
 ```
 
 ## Subagents (nur wenn das `subagent`-Tool da ist, also in herdr mit pier)

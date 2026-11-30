@@ -419,7 +419,8 @@ function tddPromptLines(s: RunState): string[] {
     '  3. ld_red mit den Testdateien (Tests müssen rot sein; nur Testdateien geändert), 4. bauen bis grün, ohne die Testdateien zu ändern, 5. ld_publish (prüft grün).',
     '- Dem Test-Schreiber nur die Anforderungen aus dem Lauf geben (Ziel, Planzeile, Feedback) – keine erwarteten Werte oder Lösungen.',
     '- Immer nur eine Version zur Zeit: Test-Schreiber für die nächste Version erst nach ld_publish der laufenden starten; keine Tests vorab, keine Testdateien beiseiteschieben.',
-    '- FRAGEN des Test-Schreibers alle dem Nutzer stellen (Frage am Ende der Antwort) und auf die Antwort warten; nicht selbst entscheiden. ld_red erst, wenn keine Frage offen ist.',
+    '- Der Test-Schreiber fragt nie selbst (kein ask_user_question), sondern liefert FRAGEN in seinem Bericht.',
+    '- FRAGEN des Test-Schreibers alle dem Nutzer stellen (Frage am Ende der Antwort) und auf die Antwort warten; nicht selbst entscheiden. Antworten wörtlich per subagent send weitergeben, ohne eigene Beispiele. ld_red erst, wenn keine Frage offen ist.',
     '- Reine Darstellungsänderung ohne sinnvollen Test: ld_publish mit withoutTest: "<Grund>".',
     red ? `- Stand: v${red.version} ist rot (${red.files.join(', ')}). Jetzt bauen bis grün.` : `- Stand: für v${nextVersion(s)} fehlt noch ld_red.`,
   ];

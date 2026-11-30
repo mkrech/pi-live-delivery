@@ -234,6 +234,8 @@ test('promptSection carries the goal and no-screenshot rules', () => {
   assert.match(t, /keine erwarteten Werte oder Lösungen/);
   assert.match(t, /FRAGEN des Test-Schreibers alle dem Nutzer stellen/);
   assert.match(t, /Immer nur eine Version zur Zeit/);
+  assert.match(t, /fragt nie selbst \(kein ask_user_question\)/);
+  assert.match(t, /Antworten wörtlich per subagent send/);
 });
 
 test('graceOver only after the grace period of an open run with a sent wrap-up', () => {
