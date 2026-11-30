@@ -121,9 +121,14 @@ How the documents come about is up to you – by hand, or with an interview skil
 for example Matt Pocock's `grill-with-docs` (not required):
 
 ```text
-/skill:grill-with-docs Calculator as a Python CLI: arithmetic, brackets, percent, history
+/skill:grill-with-docs Calculator as a Python CLI: arithmetic, brackets, percent, history – only clarify and document, do not build anything
 /ld Calculator per GLOSSARY.md and docs/adr 20m medium
 ```
+
+Say explicitly that the interview should only clarify and document. Otherwise the interviewing
+agent may take your last "yes" as a go-ahead and start writing tests and code before the run –
+that work would then end up in the run's initial commit. If it happens anyway, stop it (Esc),
+remove everything except the documents, and start `/ld`.
 
 ## Modes
 
