@@ -782,7 +782,7 @@ test('ld-status prints the board from .ld/state.json, also from a subfolder', as
   mkdirSync(join(dir, 'sub'));
   const out = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'bin', 'ld-status.ts'), join(dir, 'sub')], { encoding: 'utf8' });
   assert.equal(out.status, 0, out.stderr);
-  assert.match(out.stdout, /^LD · Rechner\nmedium · .* übrig · Budget 20 Min/);
-  assert.match(out.stdout, /Versionen \(1\):\n  v1 \d\d:\d\d Grundrechenarten/);
+  assert.match(out.stdout, /^LD · Rechner\nmedium {2}[█░]+ {2}20 Min übrig \/ 20 Min\n▶ baut v2/);
+  assert.match(out.stdout, /Versionen \(1\)\n  v1 \d\d:\d\d Grundrechenarten\n {11}1 Datei \+1/);
   rmSync(dir, { recursive: true, force: true });
 });

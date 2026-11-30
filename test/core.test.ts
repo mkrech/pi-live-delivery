@@ -285,25 +285,56 @@ test('requirement docs: picked from repo paths, listed in prompt and status', ()
   assert.doesNotMatch(promptSection(newRun('Ziel', 20 * MIN, 0), 0), /Anforderungen:/);
 });
 
-test('renderBoard: goal, mode, budget, what is being built, all versions newest first, open feedback', () => {
+test('renderBoard: header with budget bar, plan checklist, versions newest first, feedback, preview', () => {
+  const day = (h: number, m: number) => new Date(2026, 10, 30, h, m).getTime();
+  const t0 = day(21, 40);
   assert.deepEqual(renderBoard(undefined, 0), ['LD · kein Lauf', '', 'Starten in pi: /ld <aufgabe> [20m]']);
-  const s = { ...newRun('Abfahrtstafel', 20 * MIN, 0, ['v1: Tafel', 'v2: Live-Daten', 'v3: Logo'], 1), mode: 'strong' as const, tdd: true };
+  const s = { ...newRun('Abfahrtstafel', 20 * MIN, t0, ['v1: Tafel', 'v2: Live-Daten', 'v3: Logo'], 1), mode: 'strong' as const, tdd: true };
   s.versions.push(
-    { n: 1, tag: 'ld/v1', summary: 'v1: Tafel mit Live-Daten', commit: 'a', at: new Date(2026, 10, 30, 21, 45).getTime(), feedbackIncluded: 0 },
-    { n: 2, tag: 'ld/v2', summary: 'Single-Page', commit: 'b', at: new Date(2026, 10, 30, 21, 54).getTime(), feedbackIncluded: 4 },
+    { n: 1, tag: 'ld/v1', summary: 'v1: Tafel mit Live-Daten', commit: 'a', at: day(21, 45), feedbackIncluded: 0, diffstat: '2 files changed, 315 insertions(+), 2 deletions(-)' },
+    { n: 2, tag: 'ld/v2', summary: 'Single-Page', commit: 'b', at: day(21, 54), feedbackIncluded: 4, preview: 'open index.html', diffstat: '1 file changed, 13 insertions(+)' },
   );
   s.feedback.push({ at: 1, text: 'Logo vor die Uhr' });
-  const l = renderBoard(s, 7 * MIN, 60);
+  const l = renderBoard(s, t0 + 7 * MIN, { width: 60 });
   assert.equal(l[0], 'LD · Abfahrtstafel');
-  assert.equal(l[1], 'strong+tdd · 13 Min übrig · Budget 20 Min');
-  assert.equal(l[3], 'baut v3: Logo');
-  assert.equal(l[5], 'Versionen (2):');
-  assert.equal(l[6], '  v2 21:54 Single-Page [+4 Feedback]');
-  assert.equal(l[7], '  v1 21:45 Tafel mit Live-Daten');
-  assert.deepEqual(l.slice(-2), ['Feedback offen: 1', '  „Logo vor die Uhr“']);
-  assert.ok(renderBoard({ ...s, goal: 'x'.repeat(300) }, 0, 40).every((line) => line.length <= 40));
-  const done = { ...s, done: true, endedAt: new Date(2026, 10, 30, 22, 0).getTime(), fazit: 'fertig' };
-  assert.match(renderBoard(done, 0)[1], /beendet 22:00/);
-  assert.equal(renderBoard(done, 0).some((x) => x.startsWith('baut')), false);
+  assert.match(l[1], /^strong\+tdd {2}█+░+ {2}13 Min übrig \/ 20 Min$/);
+  assert.equal(l[2], '▶ baut v3: Logo');
+  assert.deepEqual(l.slice(4, 8), ['Plan', '  ✓ v1 Tafel', '  ✓ v2 Live-Daten', '  ▶ v3 Logo']);
+  assert.deepEqual(l.slice(9, 14), [
+    'Versionen (2)',
+    '  v2 21:54 Single-Page',
+    '           +4 Feedback · 1 Datei +13',
+    '  v1 21:45 Tafel mit Live-Daten',
+    '           2 Dateien +315 −2',
+  ]);
+  assert.deepEqual(l.slice(15, 17), ['Feedback offen (1)', '  „Logo vor die Uhr“']);
+  assert.deepEqual(l.slice(-2), ['Ausprobieren v2', '  open index.html']);
+  // narrow panes stay within width (colour off)
+  assert.ok(renderBoard({ ...s, goal: 'x'.repeat(300) }, t0, { width: 40 }).every((line) => line.length <= 40));
+  // colour codes only when asked for
+  assert.equal(renderBoard(s, t0).some((x) => x.includes('\x1b[')), false);
+  assert.ok(renderBoard(s, t0, { color: true }).some((x) => x.includes('\x1b[')));
+  // finished run: no "baut", Fazit at the end
+  const done = { ...s, done: true, endedAt: day(22, 0), fazit: 'fertig' };
+  assert.match(renderBoard(done, t0)[1], /beendet 22:00 \/ 20 Min/);
+  assert.equal(renderBoard(done, t0).some((x) => x.startsWith('▶')), false);
+  assert.deepEqual(renderBoard(done, t0).slice(-2), ['Fazit', '  fertig']);
   assert.equal(currentPlanItem(s), 'v3: Logo');
+});
+
+test('renderBoard: earlier runs from tags, all of them, aligned, with dates for other days', () => {
+  const now = new Date(2026, 10, 30, 12, 0).getTime();
+  const s = newRun('Neu', 20 * MIN, now, [], 11);
+  s.versions.push({ n: 11, tag: 'ld/v11', summary: 'v11: OSM', commit: 'c', at: now, feedbackIncluded: 0 });
+  const earlier = Array.from({ length: 10 }, (_, i) => ({ n: i + 1, at: new Date(2026, 10, 29, 10, i).getTime(), summary: `v${i + 1}: alt ${i + 1}` }));
+  earlier.push({ n: 11, at: now, summary: 'v11: OSM' }); // the current run's tag is not listed twice
+  const l = renderBoard(s, now, { earlier });
+  const i = l.indexOf('Frühere Läufe (10)');
+  assert.ok(i > 0);
+  assert.equal(l[i + 1], '  v10 29.11. alt 10');
+  assert.equal(l[i + 10], '  v1  29.11. alt 1');
+  assert.equal(l.length, i + 11);
+  assert.match(renderBoard(s, now, { earlier, earlierMax: 3 }).at(-1) ?? '', /… 7 weitere/);
+  // without a run, earlier versions are still shown
+  assert.ok(renderBoard(undefined, now, { earlier }).includes('Frühere Läufe (11)'));
 });

@@ -496,6 +496,13 @@ function clock(ms: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** HH:MM for today, otherwise DD.MM. (older runs). */
+function when(ms: number, now: number): string {
+  const d = new Date(ms);
+  const t = new Date(now);
+  return d.toDateString() === t.toDateString() ? clock(ms) : `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.`;
+}
+
 /** Plan line of the version being built: the one starting with "v<n>", else by position. */
 export function currentPlanItem(s: RunState): string | undefined {
   const n = nextVersion(s);
@@ -505,34 +512,124 @@ export function currentPlanItem(s: RunState): string | undefined {
   return untagged ? s.plan[n - s.firstVersion] : undefined;
 }
 
+/** A version tagged by an earlier run (from git tags), for the board. */
+export interface TagVersion {
+  n: number;
+  at: number;
+  summary: string;
+}
+
+export interface BoardOptions {
+  width?: number;
+  /** ANSI colours (off for tests, NO_COLOR or a pipe). */
+  color?: boolean;
+  /** ld/v* tags of earlier runs in this repo. */
+  earlier?: TagVersion[];
+  /** At most this many earlier versions are listed (default: all). */
+  earlierMax?: number;
+}
+
+const STRIP_VN = /^\s*v\d+\s*[:\-–]\s*/i;
+
+/** "3 files changed, 222 insertions(+), 34 deletions(-)" → "3 Dateien +222 −34". */
+function shortStat(diffstat: string | undefined): string {
+  if (!diffstat) return '';
+  const files = /(\d+) files? changed/.exec(diffstat)?.[1];
+  const plus = /(\d+) insertions?/.exec(diffstat)?.[1];
+  const minus = /(\d+) deletions?/.exec(diffstat)?.[1];
+  return [files ? `${files} ${files === '1' ? 'Datei' : 'Dateien'}` : '', plus ? `+${plus}` : '', minus ? `−${minus}` : ''].filter(Boolean).join(' ');
+}
+
 /**
- * Lines for the run board: goal, mode and budget, what is being built, every delivered version
- * (newest first) and open feedback. `width` cuts long lines so a narrow pane stays readable.
+ * Lines for the run board: header with mode and a budget bar, the plan as a checklist, every
+ * delivered version (newest first, with time, feedback and diff size), versions of earlier runs
+ * from the repo's tags, open feedback and how to try the latest version.
  */
-export function renderBoard(s: RunState | undefined, now: number, width = 60): string[] {
-  const w = Math.max(24, width);
-  if (!s) return ['LD · kein Lauf', '', 'Starten in pi: /ld <aufgabe> [20m]'];
-  const mode = `${modeOf(s)}${s.tdd ? '+tdd' : ''}`;
-  const rest = remainingMs(s, now);
-  const state = s.done
-    ? `beendet ${s.endedAt ? clock(s.endedAt) : ''}`.trim()
-    : s.stopRequested || s.wrapupSent || rest <= 0 ? 'schließt ab' : `${formatDuration(rest)} übrig`;
-  const lines = [oneLine(`LD · ${s.goal}`, w), oneLine(`${mode} · ${state} · Budget ${formatDuration(s.budgetMs)}`, w)];
-  if (!s.done) {
-    const red = s.tdd && currentRed(s) ? ' (rot)' : '';
-    const plan = currentPlanItem(s);
-    lines.push('', oneLine(`baut v${nextVersion(s)}${red}${plan ? `: ${plan.replace(/^\s*v\d+\s*[:\-–]\s*/i, '')}` : ''}`, w));
+export function renderBoard(s: RunState | undefined, now: number, opts: BoardOptions | number = {}): string[] {
+  const o: BoardOptions = typeof opts === 'number' ? { width: opts } : opts;
+  const w = Math.max(28, o.width ?? 60);
+  const paint = (code: string) => (t: string) => (o.color ? `\x1b[${code}m${t}\x1b[0m` : t);
+  const bold = paint('1');
+  const dim = paint('2');
+  const green = paint('32');
+  const yellow = paint('33');
+  const cyan = paint('36');
+  const red = paint('31');
+  const section = (t: string) => bold(cyan(t));
+  const fit = (t: string, max = w) => oneLine(t, max);
+
+  const allNums = [...(s?.versions.map((v) => v.n) ?? []), ...(o.earlier ?? []).map((t) => t.n), s ? nextVersion(s) : 0];
+  const vw = Math.max(2, ...allNums.map((n) => `v${n}`.length));
+  const vtag = (n: number) => `v${n}`.padEnd(vw);
+  const lines: string[] = [];
+  if (!s) {
+    lines.push(bold('LD · kein Lauf'), '', dim('Starten in pi: /ld <aufgabe> [20m]'));
+  } else {
+    // header
+    lines.push(bold(fit(`LD · ${s.goal}`)));
+    const mode = `${modeOf(s)}${s.tdd ? '+tdd' : ''}`;
+    const rest = remainingMs(s, now);
+    const stateText = s.done
+      ? `beendet ${s.endedAt ? clock(s.endedAt) : ''}`.trim()
+      : s.stopRequested || s.wrapupSent || rest <= 0
+        ? 'schließt ab'
+        : `${formatDuration(rest)} übrig`;
+    const total = `/ ${formatDuration(s.budgetMs)}`;
+    // the bar takes what is left of the line, between 4 and 20 cells
+    const barW = Math.min(20, Math.max(4, w - mode.length - stateText.length - total.length - 5));
+    const used = s.done ? 1 : Math.min(1, Math.max(0, (now - s.startedAt) / s.budgetMs));
+    const filled = Math.round(used * barW);
+    const bar = (rest <= 0 || s.done ? dim : used > 0.8 ? yellow : green)('█'.repeat(filled)) + dim('░'.repeat(barW - filled));
+    const state = s.done ? dim(stateText) : stateText === 'schließt ab' ? yellow(stateText) : stateText;
+    lines.push(`${bold(mode)}  ${bar}  ${state} ${dim(total)}`);
+    if (!s.done) {
+      const plan = currentPlanItem(s)?.replace(STRIP_VN, '');
+      const redStep = s.tdd && currentRed(s) ? red(' (rot)') : '';
+      lines.push(yellow('▶ ') + fit(`baut v${nextVersion(s)}${plan ? `: ${plan}` : ''}`, w - 8) + redStep);
+    }
+
+    // plan as a checklist
+    if (s.plan.length) {
+      lines.push('', section('Plan'));
+      const delivered = new Set(s.versions.map((v) => v.n));
+      const next = nextVersion(s);
+      s.plan.forEach((p, i) => {
+        const n = Number(/^\s*v(\d+)\b/i.exec(p)?.[1] ?? s.firstVersion + i);
+        const mark = delivered.has(n) ? green('✓') : !s.done && n === next ? yellow('▶') : dim('○');
+        const text = fit(`${vtag(n)} ${p.replace(STRIP_VN, '')}`, w - 4);
+        lines.push(`  ${mark} ${delivered.has(n) ? text : !s.done && n === next ? text : dim(text)}`);
+      });
+    }
+
+    // versions of this run
+    lines.push('', section(s.versions.length ? `Versionen (${s.versions.length})` : 'Versionen: noch keine'));
+    for (const v of [...s.versions].reverse()) {
+      const meta = [v.feedbackIncluded ? `+${v.feedbackIncluded} Feedback` : '', shortStat(v.diffstat)].filter(Boolean).join(' · ');
+      lines.push(`  ${bold(vtag(v.n))} ${dim(when(v.at, now))} ${fit(v.summary.replace(STRIP_VN, ''), w - vw - 9)}`);
+      if (meta) lines.push(`  ${' '.repeat(vw + 7)}${dim(fit(meta, w - vw - 9))}`);
+    }
+
+    // open feedback
+    const open = openFeedback(s);
+    if (open.length) {
+      lines.push('', section(`Feedback offen (${open.length})`));
+      for (const f of open.slice(-3)) lines.push(`  ${fit(`„${f.text}“`, w - 2)}`);
+    }
+
+    // how to try the latest version
+    const last = s.versions.at(-1);
+    if (last?.preview) lines.push('', section(`Ausprobieren v${last.n}`), `  ${dim(fit(last.preview, w - 2))}`);
+    if (s.done && s.fazit) lines.push('', section('Fazit'), `  ${fit(s.fazit, w - 2)}`);
   }
-  lines.push('', s.versions.length ? `Versionen (${s.versions.length}):` : 'Versionen: noch keine');
-  for (const v of [...s.versions].reverse()) {
-    const fb = v.feedbackIncluded ? ` [+${v.feedbackIncluded} Feedback]` : '';
-    lines.push(`  ${oneLine(`v${v.n} ${clock(v.at)}  ${v.summary.replace(/^\s*v\d+\s*[:\-–]\s*/i, '')}${fb}`, w - 2)}`);
+
+  // earlier runs (from tags)
+  const known = new Set(s?.versions.map((v) => v.n) ?? []);
+  const earlier = (o.earlier ?? []).filter((t) => !known.has(t.n)).sort((a, b) => b.n - a.n);
+  if (earlier.length) {
+    const max = o.earlierMax ?? Infinity;
+    lines.push('', section(`Frühere Läufe (${earlier.length})`));
+    for (const t of earlier.slice(0, max)) lines.push(dim(`  ${vtag(t.n)} ${when(t.at, now)} ${fit(t.summary.replace(STRIP_VN, ''), w - vw - 9)}`));
+    if (earlier.length > max) lines.push(dim(`  … ${earlier.length - max} weitere (/ld versions)`));
   }
-  const open = openFeedback(s);
-  if (open.length) {
-    lines.push('', `Feedback offen: ${open.length}`);
-    for (const f of open.slice(-3)) lines.push(`  ${oneLine(`„${f.text}“`, w - 2)}`);
-  }
-  if (s.done && s.fazit) lines.push('', oneLine(`Fazit: ${s.fazit}`, w * 3));
   return lines;
 }
