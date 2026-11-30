@@ -109,6 +109,31 @@ Guards for keeping going:
   message restarts it,
 - inside pier workers (`PI_HERDR_SUBAGENT=1`) the extension is completely passive.
 
+## Which setup when
+
+| Situation | Setup |
+|---|---|
+| Prototype, spike, throwaway code | `/ld <task> 20m fast` – no reviewer, no questions, many small versions |
+| Normal work with real decisions to make | first an interview that writes requirement documents (see below), then `/ld <task> 20m medium` |
+| Logic you must be able to rely on, many versions | interview, then `/ld <task> 30m strong` – a reviewer before every version |
+| You want "tests first" provable in the git history | add `tdd`, e.g. `/ld <task> 20m medium tdd` – a test writer per version, `ld_red`, green before delivery |
+
+What the test runs on the same task (a calculator CLI) showed:
+
+| | fast | medium + tdd | interview + medium |
+|---|---|---|---|
+| Clarifying up front | – | – | 3 rounds, ~6 min, budget not running |
+| Run time | 3 min | 18 min | 15 min |
+| Questions during the run | 0 (model decides) | 6 | 0 (covered by the documents) |
+| Tests | 7 | 67 | 86 |
+| Decisions recorded | no | only in the chat | `GLOSSARY.md` + ADR with rationale |
+
+Deciding up front pays off when there are real choices: the questions are asked together and in
+dependency order instead of scattered across versions, the run is not interrupted, and the
+answers stay in the repo for later runs and reviewers. After an interview TDD is optional – the
+documents already define what must hold. This is based on a few runs with one model (DeepSeek
+V4.1 Flash), so treat it as a tendency, not a measurement.
+
 ## Requirement documents
 
 If the repo contains `SPEC.md`, `GLOSSARY.md` or `docs/adr/*.md`, live-delivery names them in the
