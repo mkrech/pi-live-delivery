@@ -37,8 +37,6 @@ pi install git:github.com/mkrech/pi-live-delivery
 | Check | `pi list`, then `/ld status` in pi shows `pi-live-delivery 0.2.0 (…)` |
 | Uninstall | `pi remove git:github.com/mkrech/pi-live-delivery@v0.2.0` |
 
-The repository is private: cloning uses your git credentials for GitHub.
-
 ### From a local checkout
 
 For development:
@@ -158,3 +156,7 @@ npm run typecheck  # tsc against the pi types
 
 Browser dashboard / herdr board, direct feedback routing to individual workers (goes through the
 master with `subagent send`), tester skill `validate-version`, SQLite.
+
+## License
+
+MIT – see [LICENSE](LICENSE).
