@@ -11,14 +11,14 @@
  *   in the same checkout from starting a run whose commits would pick up the other run's files.
  * - Inside pier worker terminals (PI_HERDR_SUBAGENT=1) the extension stays completely passive.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
   CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, MODES, modeOf, type Mode, currentRed, WRAPUP_GRACE_MS, graceOver, checkLock, heldMessage, parseLock, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
-  isControlInput, lastAssistantText, reviewRule, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
+  formatSpecDocs, isControlInput, lastAssistantText, pickSpecDocs, reviewRule, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
   remainingMs, stateFromEntries, statusText, wrapupMessage, type LockCheck, type RunLock, type RunState,
 } from './core.ts';
 import { EXTENSION_DIR, formatBuild, readBuildInfo, staleWarning } from './build-info.ts';
@@ -92,6 +92,33 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
     } catch {
       /* the mirror is a convenience; session entries stay authoritative */
     }
+  }
+
+  /** Requirement documents in the repo root (SPEC.md, GLOSSARY.md, docs/adr/*.md). */
+  function findSpecDocs(r: string | undefined): string[] {
+    if (!r) return [];
+    const found: string[] = [];
+    try {
+      for (const f of readdirSync(r)) found.push(f);
+    } catch {
+      return [];
+    }
+    try {
+      for (const f of readdirSync(join(r, 'docs', 'adr'))) found.push(`docs/adr/${f}`);
+    } catch {
+      /* no ADRs */
+    }
+    return pickSpecDocs(found);
+  }
+
+  /** Refresh the list (docs may be written during a run, e.g. after grilling); true when it changed. */
+  function refreshSpecDocs(): boolean {
+    if (!isActive(state) || !root) return false;
+    const docs = findSpecDocs(root);
+    const before = (state.specDocs ?? []).join('\n');
+    if (docs.join('\n') === before) return false;
+    state.specDocs = docs.length ? docs : undefined;
+    return true;
   }
 
   function persist(): void {
@@ -317,6 +344,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
     lastCtx = ctx;
     updateStatus(ctx);
     if (!isActive(state)) return;
+    if (refreshSpecDocs()) persist();
     return { systemPrompt: `${event.systemPrompt}\n\n${promptSection(state, now())}` };
   });
 
@@ -423,6 +451,8 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
         if (stale) lockNote += `\nHinweis für den Nutzer: ${stale}`;
         state = newRun(params.goal, ms, now(), params.plan, highestExisting + 1, base, params.tdd === true, (params.mode as Mode | undefined) ?? undefined);
         nameSession(state.goal);
+        const docs0 = findSpecDocs(r0);
+        if (docs0.length) state.specDocs = docs0;
         if (r0) writeLock(r0, state);
         startTicker();
       } else {
@@ -436,6 +466,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       const r = root ?? (await ensureRoot(ctx.cwd));
       persist();
       updateStatus(ctx);
+      const docsNote = state.specDocs?.length ? `\nAnforderungen im Repo: ${formatSpecDocs(state.specDocs)} – sie gelten für Plan, Bau, Tests und Review.` : '';
       const tddNote = state.tdd
         ? state.testCommand
           ? `\nTDD an, Tests: \`${state.testCommand}\`. Nächster Schritt: Test-Schreiber für v${nextVersion(state)}, dann ld_red.`
@@ -445,7 +476,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       const numbering = highestExisting > 0
         ? `\nDas Repo hat schon Versionen bis v${highestExisting}; dieser Lauf startet bei v${state.firstVersion}, alte Tags bleiben unangetastet.`
         : '';
-      return text(`Plan gespeichert (${state.plan.length} Versionen). Restbudget ${formatDuration(remainingMs(state, now()))}. Nächste: v${nextVersion(state)}.${numbering}${tddNote}${lockNote}${gitNote}`, { plan: state.plan });
+      return text(`Plan gespeichert (${state.plan.length} Versionen). Restbudget ${formatDuration(remainingMs(state, now()))}. Nächste: v${nextVersion(state)}.${numbering}${docsNote}${tddNote}${lockNote}${gitNote}`, { plan: state.plan });
     },
   });
 
@@ -749,6 +780,8 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       if (highest > 0) say(`Repo hat schon Versionen bis v${highest}. Dieser Lauf startet bei v${highest + 1}; alte Tags bleiben unangetastet.`);
 
       state = newRun(cmd.goal, cmd.budgetMs, now(), [], highest + 1, await headCommit(exec, r), cmd.tdd, cmd.mode);
+      const docs = findSpecDocs(r);
+      if (docs.length) state.specDocs = docs;
       nameSession(state.goal);
       writeLock(r, state);
       activitySinceContinue = false;
@@ -758,6 +791,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       updateStatus(ctx);
       pi.sendUserMessage(
         `/skill:live-delivery Live-Delivery-Lauf: ${state.goal}\nBudget: ${formatDuration(state.budgetMs)}. Modus: ${modeOf(state)}${state.tdd ? ' + TDD' : ''} – ${reviewRule(modeOf(state))}\n`
+        + (state.specDocs?.length ? `Anforderungen im Repo: ${formatSpecDocs(state.specDocs)}. Lies sie zuerst; sie gelten für Plan, Bau, Tests und Review. Frag nur nach dem, was dort fehlt.\n` : '')
         + (state.firstVersion > 1 ? `Das Repo hat schon Versionen bis v${state.firstVersion - 1}; dieser Lauf beginnt bei v${state.firstVersion}. Benenne den Plan entsprechend (v${state.firstVersion}: …).\n` : '')
         + (state.tdd
           ? `TDD-Modus (Tests zuerst): lege mit ld_begin den Versionsplan (auch als Todos) und das testCommand an. Dann pro Version: Test-Schreiber-Subagent (siehe Skill, Abschnitt TDD), ld_red, bauen bis grün, ld_publish. Beginne mit v${state.firstVersion}, so klein wie möglich.`

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_BUDGET_MS, MAX_IDLE_CONTINUES, STATE_ENTRY, continueMessage, decideSettle, endsWithQuestion, formatDuration,
-  LOCK_STALE_MS, WRAPUP_GRACE_MS, checkLock, graceOver, wrapupMessage, isControlInput, lastAssistantText, newRun, parseLock, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
+  LOCK_STALE_MS, WRAPUP_GRACE_MS, checkLock, formatSpecDocs, pickSpecDocs, graceOver, wrapupMessage, isControlInput, lastAssistantText, newRun, parseLock, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
   stateFromEntries, statusText, type SettleInput,
 } from '../src/core.ts';
 
@@ -269,4 +269,17 @@ test('reviewRule per mode, shown in the system prompt and status', () => {
   const old = { ...base } as Partial<typeof base>;
   delete old.mode;
   assert.match(promptSection(old as typeof base, 0), /Modus: medium/);
+});
+
+test('requirement docs: picked from repo paths, listed in prompt and status', () => {
+  assert.deepEqual(
+    pickSpecDocs(['README.md', 'docs/adr/0002-prozent.md', 'GLOSSARY.md', 'calc.py', 'SPEC.md', 'docs/adr/0001-cli.md', 'docs/adr/x.txt', 'docs/other.md']),
+    ['GLOSSARY.md', 'SPEC.md', 'docs/adr/0001-cli.md', 'docs/adr/0002-prozent.md'],
+  );
+  const many = Array.from({ length: 10 }, (_, i) => `docs/adr/000${i}.md`);
+  assert.match(formatSpecDocs(many), /\+ 2 weitere$/);
+  const s = { ...newRun('Ziel', 20 * MIN, 0), specDocs: ['GLOSSARY.md', 'docs/adr/0001-cli.md'] };
+  assert.match(promptSection(s, 0), /Anforderungen: GLOSSARY\.md, docs\/adr\/0001-cli\.md\. Sie gelten für Plan, Bau, Tests und Review/);
+  assert.match(statusText(s, 0), /\nAnforderungen: GLOSSARY\.md, docs\/adr\/0001-cli\.md/);
+  assert.doesNotMatch(promptSection(newRun('Ziel', 20 * MIN, 0), 0), /Anforderungen:/);
 });

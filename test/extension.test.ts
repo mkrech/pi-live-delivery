@@ -724,3 +724,33 @@ test('modes: default is medium; ld_begin without /ld takes a mode', async () => 
   assert.match((await h.tool('ld_status', {})).content[0].text, /Modus: fast/);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('requirement docs: found at start, named in the kickoff, picked up when written during a run', async () => {
+  const dir = lockedRepo();
+  writeFileSync(join(dir, 'GLOSSARY.md'), '# Glossar');
+  mkdirSync(join(dir, 'docs/adr'), { recursive: true });
+  writeFileSync(join(dir, 'docs/adr/0001-prozent.md'), '# 200+10% = 220');
+  spawnSync('git', ['add', '-A'], { cwd: dir, env: gitEnv });
+  spawnSync('git', ['commit', '-q', '-m', 'docs'], { cwd: dir, env: gitEnv });
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Rechner 20m');
+  assert.match(h.sentUser[0].c, /Anforderungen im Repo: GLOSSARY\.md, docs\/adr\/0001-prozent\.md\. Lies sie zuerst/);
+  const b = await h.tool('ld_begin', { plan: ['v1'] });
+  assert.match(b.content[0].text, /Anforderungen im Repo: GLOSSARY\.md, docs\/adr\/0001-prozent\.md/);
+  // a document written during the run shows up in the next system prompt
+  writeFileSync(join(dir, 'SPEC.md'), '# Spec');
+  const bas = await h.emit('before_agent_start', { systemPrompt: 'B', systemPromptOptions: {}, messageType: 'user', prompt: 'x' });
+  assert.match(bas.systemPrompt, /Anforderungen: GLOSSARY\.md, SPEC\.md, docs\/adr\/0001-prozent\.md\./);
+  assert.match((await h.tool('ld_status', {})).content[0].text, /Anforderungen: GLOSSARY\.md, SPEC\.md/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('requirement docs: none in the repo, nothing mentioned', async () => {
+  const dir = lockedRepo();
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Rechner 20m');
+  assert.doesNotMatch(h.sentUser[0].c, /Anforderungen im Repo/);
+  rmSync(dir, { recursive: true, force: true });
+});

@@ -72,6 +72,8 @@ export interface RunState {
   wrapupAt?: number;
   /** Review depth (default medium). */
   mode?: Mode;
+  /** Requirement documents found in the repo (SPEC.md, GLOSSARY.md, docs/adr/…), relative paths. */
+  specDocs?: string[];
   /** Test-first mode: every version starts with a red ld_red commit, ld_publish needs green tests. */
   tdd?: boolean;
   /** Shell command that runs the project's tests (exit code 0 = green). */
@@ -285,6 +287,7 @@ export function promptSection(s: RunState, now: number): string {
     `Gelieferte Versionen: ${s.versions.length === 0 ? 'keine' : s.versions.map((v) => `v${v.n}`).join(', ')}. Nächste: v${nextVersion(s)}.`,
     `Offenes Feedback: ${openFeedback(s).length}.`,
     `Modus: ${modeOf(s)}${s.tdd ? ' + TDD' : ''}.`,
+    ...(s.specDocs?.length ? [`Anforderungen: ${formatSpecDocs(s.specDocs)}. ${SPEC_RULE}`] : []),
     'Arbeitsweise (Details im Skill `live-delivery`):',
     `- Die erste Version (v${s.firstVersion}) so klein wie möglich, aber lauffähig. Jede weitere Version auf Basis der echten Ergebnisse und des Feedbacks.`,
     '- Jede Version bringt sichtbaren Fortschritt (neue Fähigkeit, umgesetztes Feedback, behobener Fehler). Kleinkram sammeln und mit der nächsten echten Version liefern, keine Mini-Versionen.',
@@ -312,7 +315,8 @@ export function statusText(s: RunState | undefined, now: number): string {
     : '\nVersionen: noch keine';
   const open = openFeedback(s);
   const fb = open.length ? `\nOffenes Feedback:\n${open.map((f) => `  - ${f.text}`).join('\n')}` : '\nOffenes Feedback: keins';
-  return head + `\nModus: ${modeOf(s)}${s.tdd ? ' + TDD' : ''}` + tddStatus(s) + plan + versions + fb;
+  const docs = s.specDocs?.length ? `\nAnforderungen: ${formatSpecDocs(s.specDocs)}` : '';
+  return head + `\nModus: ${modeOf(s)}${s.tdd ? ' + TDD' : ''}` + docs + tddStatus(s) + plan + versions + fb;
 }
 
 /** Latest persisted state on the session branch (custom entries written with appendEntry). */
@@ -455,4 +459,25 @@ export function reviewRule(mode: Mode): string {
   if (mode === 'fast') return 'Modus fast: KEIN Reviewer – selbst testen und liefern.';
   if (mode === 'strong') return `Modus strong: vor JEDEM ld_publish ab v2 (bei der ersten Version optional) einen ${how}`;
   return `Modus medium: nur EIN Review pro Lauf – vor dem ld_publish der letzten Version (Ziel erreicht oder Budget wird knapp) einen ${how} Davor kein Reviewer.`;
+}
+
+// ── requirement documents ────────────────────────────────────────────────────
+
+/** How the agent treats requirement documents found in the repo. */
+export const SPEC_RULE =
+  'Sie gelten für Plan, Bau, Tests und Review; frag nur nach dem, was dort fehlt. '
+  + 'Widerspricht Feedback des Nutzers einem Dokument, gilt das Feedback – dann das Dokument anpassen.';
+
+/** Short list for prompts: at most 8 paths, then "+ n weitere". */
+export function formatSpecDocs(docs: readonly string[]): string {
+  const shown = docs.slice(0, 8).join(', ');
+  return docs.length > 8 ? `${shown} + ${docs.length - 8} weitere` : shown;
+}
+
+/** Pick requirement documents from a list of repo-relative paths. */
+export function pickSpecDocs(paths: readonly string[]): string[] {
+  const top = new Set(['SPEC.md', 'GLOSSARY.md', 'GLOSSARY-MAP.md']);
+  return paths
+    .filter((p) => top.has(p) || /^docs\/adr\/[^/]+\.md$/i.test(p))
+    .sort((a, b) => (a.includes('/') === b.includes('/') ? a.localeCompare(b) : a.includes('/') ? 1 : -1));
 }

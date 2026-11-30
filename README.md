@@ -109,6 +109,22 @@ Guards for keeping going:
   message restarts it,
 - inside pier workers (`PI_HERDR_SUBAGENT=1`) the extension is completely passive.
 
+## Requirement documents
+
+If the repo contains `SPEC.md`, `GLOSSARY.md` or `docs/adr/*.md`, live-delivery names them in the
+kickoff, the system prompt and `/ld status`, and the skill treats them as requirements for plan,
+build, tests and review: the agent only asks about what they leave open, and user feedback wins
+over a document (which is then updated). Documents written during a run are picked up on the
+next turn.
+
+How the documents come about is up to you – by hand, or with an interview skill before the run,
+for example Matt Pocock's `grill-with-docs` (not required):
+
+```text
+/skill:grill-with-docs Calculator as a Python CLI: arithmetic, brackets, percent, history
+/ld Calculator per GLOSSARY.md and docs/adr 20m medium
+```
+
 ## Modes
 
 | Mode | Reviewer |

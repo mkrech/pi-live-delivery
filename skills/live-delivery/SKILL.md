@@ -35,6 +35,13 @@ schaut zu, probiert Versionen aus und schreibt Feedback ins Fenster. Die Erweite
 
 ## Regeln
 
+- **Anforderungs-Dokumente:** Liegen `SPEC.md`, `GLOSSARY.md` oder `docs/adr/*.md` im Repo (z. B.
+  aus einer Klärungsrunde vor dem Lauf, von Hand geschrieben oder mit einem Interview-Skill wie
+  `grill-with-docs`), gelten sie als Anforderungen für Plan, Bau, Tests und Review. Lies sie vor
+  `ld_begin`. Frag nur nach dem, was dort fehlt. Widerspricht Feedback des Nutzers einem
+  Dokument, gilt das Feedback – dann das Dokument anpassen (es wird mit der Version geliefert).
+  Die Erweiterung nennt gefundene Dokumente im Startauftrag und im Systemprompt.
+
 - Liefern nur mit `ld_publish`. Nicht selbst committen oder taggen – das macht das Tool.
 - `ld/*`-Tags nie löschen, verschieben oder überschreiben, auch nicht aus früheren Läufen. Meldet
   `ld_publish` einen Tag-Konflikt: `ld_status` aufrufen und den Nutzer fragen.
@@ -123,8 +130,9 @@ subagent spawn
   run_in_background: true
   prompt: "Du bist Test-Schreiber für v<N>. Schreibe NUR Tests, keinen Produktionscode.
            Anforderungen (aus ld_status, wörtlich): Ziel '<Ziel>', Planzeile '<Planzeile vN>',
-           offenes Feedback: <Liste>. Weitere Vorgaben gibt es nicht – was hier nicht steht,
-           ist offen. Bestehende Tests nicht ändern; neue Datei(en) anlegen.
+           offenes Feedback: <Liste>, Anforderungs-Dokumente: <Pfade aus ld_status oder 'keine'>
+           – lies sie, sie sind verbindlich. Weitere Vorgaben gibt es nicht – was dort nicht
+           steht, ist offen. Bestehende Tests nicht ändern; neue Datei(en) anlegen.
            Prüfe das Verhalten von außen (CLI-Aufruf und Ausgabe, sichtbarer Seiteninhalt,
            öffentliche Schnittstelle), nicht interne Details. Leite Seiteneffekte um
            (Dateien, HOME, Umgebungsvariablen in temporäre Verzeichnisse) – Tests dürfen nichts
@@ -157,7 +165,8 @@ subagent spawn
              Die neue Version ist noch nicht committet. Prüfe den Arbeitsstand gegen die letzte
              Version: `git diff ld/v<N-1>` und `git status` (neue Dateien direkt lesen; bei der
              ersten Version des Laufs: gegen den Ausgangs-Commit bzw. den ganzen Stand). Suche
-             Fehler, fehlende Tests und Abweichungen vom Ziel '<aktuelles Ziel, inkl. Nutzerwünsche>'.
+             Fehler, fehlende Tests und Abweichungen vom Ziel '<aktuelles Ziel, inkl. Nutzerwünsche>'
+             und von den Anforderungs-Dokumenten <Pfade oder 'keine'>.
              Nutze den Skill code-review, falls vorhanden. Antworte mit:
              BLOCKER (muss vor Lieferung behoben werden), EMPFEHLUNGEN, URTEIL ok/nicht ok."
   ```
