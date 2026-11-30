@@ -85,6 +85,10 @@ den Rot-Schritt der Version und grüne Tests.
    5. Reviewer (siehe unten) – er prüft jetzt vor allem Randfälle und Nebenwirkungen, die kein
       Test abdeckt (z. B. Schreiben ins Home-Verzeichnis, sehr große/tiefe Eingaben).
    6. **`ld_publish`** – läuft die Tests selbst und liefert nur bei grün.
+   - **Immer nur eine Version zur Zeit:** den Test-Schreiber für die nächste Version erst
+     starten, wenn die laufende geliefert ist. Keine Tests für spätere Versionen vorab schreiben
+     lassen und keine Testdateien beiseiteschieben (z. B. nach `/tmp`) – die nächste Version
+     soll das Feedback zur gerade gelieferten schon kennen.
 3. **Ausnahme:** reine Darstellungs- oder Textänderung ohne sinnvollen Test:
    `ld_publish` mit `withoutTest: "<Grund>"`. Die Tests müssen trotzdem grün sein.
 

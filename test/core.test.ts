@@ -233,6 +233,7 @@ test('promptSection carries the goal and no-screenshot rules', () => {
   const t = promptSection({ ...newRun('Ziel', 20 * 60_000, 0), tdd: true, testCommand: 'npm test' }, 0);
   assert.match(t, /keine erwarteten Werte oder Lösungen/);
   assert.match(t, /FRAGEN des Test-Schreibers alle dem Nutzer stellen/);
+  assert.match(t, /Immer nur eine Version zur Zeit/);
 });
 
 test('graceOver only after the grace period of an open run with a sent wrap-up', () => {
