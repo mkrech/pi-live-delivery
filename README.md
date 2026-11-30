@@ -15,6 +15,34 @@ The extension's messages, prompts and skill are written in German.
 
 Requirements: Node ≥ 22, pi ≥ 1.5, git. For subagents: pier in a herdr-core terminal.
 
+### From GitHub
+
+pi clones the repo itself. Pinned to a release (recommended):
+
+```sh
+pi install git:github.com/mkrech/pi-live-delivery@v0.2.0
+```
+
+Always the latest `main`:
+
+```sh
+pi install git:github.com/mkrech/pi-live-delivery
+```
+
+| Variant | Command |
+|---|---|
+| Only for the current project (writes `.pi/settings.json`) | `pi install -l git:github.com/mkrech/pi-live-delivery@v0.2.0` |
+| Try it once without installing | `pi -e git:github.com/mkrech/pi-live-delivery@v0.2.0` |
+| Update | `pi update --extensions` (a pinned tag stays pinned; install the new tag to upgrade) |
+| Check | `pi list`, then `/ld status` in pi shows `pi-live-delivery 0.2.0 (…)` |
+| Uninstall | `pi remove git:github.com/mkrech/pi-live-delivery@v0.2.0` |
+
+The repository is private: cloning uses your git credentials for GitHub.
+
+### From a local checkout
+
+For development:
+
 ```sh
 git clone https://github.com/mkrech/pi-live-delivery.git
 cd pi-live-delivery
@@ -24,7 +52,8 @@ pi install ./                      # registers the extension + skill
 
 Uninstall: `pi remove <path>/pi-live-delivery`.
 
-Instead of installing globally you can load it per project with `.pi/settings.json`:
+Instead of installing it for all projects you can load the local checkout per project with
+`.pi/settings.json` (a project entry replaces a personal one):
 
 ```json
 { "packages": ["../path/to/pi-live-delivery"] }
