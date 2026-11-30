@@ -190,10 +190,12 @@ test('lastAssistantText', () => {
 });
 
 test('isControlInput: bare "go on" words are not feedback', () => {
-  for (const t of ['weiter', 'Weiter.', 'mach weiter!', 'Mach weiter', 'ok', 'OK!', 'weiter bitte', 'los', 'continue']) {
+  for (const t of ['weiter', 'Weiter.', 'mach weiter!', 'Mach weiter', 'ok', 'OK!', 'weiter bitte', 'los', 'continue',
+    'weiter machen bitte', 'Weiter machen', 'bitte weiter', 'mach mal weiter', 'weiter so', 're', 'go on', "los geht's", 'weitermachen bitte']) {
     assert.equal(isControlInput(t), true, t);
   }
-  for (const t of ['weiter mit Tags', 'ja', 'nein', 'Variante A', 'ok, aber bitte mit Tests', 'Telefonnummern mit Vorwahl']) {
+  for (const t of ['weiter mit Tags', 'ja', 'nein', 'Variante A', 'ok, aber bitte mit Tests', 'Telefonnummern mit Vorwahl',
+    'weiter machen, aber mit Prozent = 220', 'rechne 200+10% als 220', 'repl bitte']) {
     assert.equal(isControlInput(t), false, t);
   }
 });
@@ -228,6 +230,9 @@ test('promptSection carries the goal and no-screenshot rules', () => {
   const p = promptSection(newRun('Ziel', 20 * 60_000, 0), 0);
   assert.match(p, /Ziel mit ld_begin \(goal\) nachziehen/);
   assert.match(p, /Keine Bildschirmfotos/);
+  const t = promptSection({ ...newRun('Ziel', 20 * 60_000, 0), tdd: true, testCommand: 'npm test' }, 0);
+  assert.match(t, /keine erwarteten Werte oder Lösungen/);
+  assert.match(t, /FRAGEN des Test-Schreibers alle dem Nutzer stellen/);
 });
 
 test('graceOver only after the grace period of an open run with a sent wrap-up', () => {

@@ -188,16 +188,17 @@ export type SettleDecision =
   | { action: 'wrapup'; message: string }
   | { action: 'pause'; reason: string };
 
-/** Bare "keep going" words carry no feedback; they only nudge the agent on. */
-const CONTROL_INPUTS = new Set([
-  'weiter', 'mach weiter', 'weitermachen', 'bitte weiter', 'weiter bitte', 'mach bitte weiter',
-  'ok', 'okay', 'go', 'los', 'continue', 'fortfahren',
-]);
+/** Bare "keep going" messages carry no feedback; they only nudge the agent on. */
+const CONTROL_INPUTS = [
+  /^(bitte )?(mach(e)? |mal )*weiter( machen| so)?( bitte)?$/,
+  /^(bitte )?weitermachen( bitte)?$/,
+  /^(ok|okay|jo|go|go on|go ahead|los|los gehts|continue|fortfahren|re|retry|nochmal)( bitte)?$/,
+];
 
-/** True for a user message that only says "go on" (e.g. "weiter", "Mach weiter!"). */
+/** True for a user message that only says "go on" (e.g. "weiter", "Mach weiter!", "weiter machen bitte"). */
 export function isControlInput(text: string): boolean {
-  const t = text.toLowerCase().replace(/[.!…,;:\s]+/g, ' ').trim();
-  return CONTROL_INPUTS.has(t);
+  const t = text.toLowerCase().replace(/['’]/g, '').replace(/[.!…,;:\s]+/g, ' ').trim();
+  return CONTROL_INPUTS.some((re) => re.test(t));
 }
 
 /** True when the agent ended its turn by asking the user something. */
@@ -416,7 +417,8 @@ function tddPromptLines(s: RunState): string[] {
     `- Test-Kommando: ${s.testCommand ? `\`${s.testCommand}\`` : 'fehlt – mit ld_begin (testCommand) festlegen'}.`,
     '- Pro Version: 1. Test-Schreiber-Subagent schreibt nur Tests (Verhalten von außen, Seiteneffekte in temporäre Verzeichnisse), 2. auf ihn warten,',
     '  3. ld_red mit den Testdateien (Tests müssen rot sein; nur Testdateien geändert), 4. bauen bis grün, ohne die Testdateien zu ändern, 5. ld_publish (prüft grün).',
-    '- Mehrdeutige Anforderungen legt der Test-Schreiber als Frage vor; du fragst den Nutzer, statt selbst zu entscheiden.',
+    '- Dem Test-Schreiber nur die Anforderungen aus dem Lauf geben (Ziel, Planzeile, Feedback) – keine erwarteten Werte oder Lösungen.',
+    '- FRAGEN des Test-Schreibers alle dem Nutzer stellen (Frage am Ende der Antwort) und auf die Antwort warten; nicht selbst entscheiden. ld_red erst, wenn keine Frage offen ist.',
     '- Reine Darstellungsänderung ohne sinnvollen Test: ld_publish mit withoutTest: "<Grund>".',
     red ? `- Stand: v${red.version} ist rot (${red.files.join(', ')}). Jetzt bauen bis grün.` : `- Stand: für v${nextVersion(s)} fehlt noch ld_red.`,
   ];

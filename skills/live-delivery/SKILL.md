@@ -69,9 +69,16 @@ den Rot-Schritt der Version und grüne Tests.
 2. **Pro Version:**
    1. **Test-Schreiber** starten (Subagent, `cwd` im Repo, kein `isolate`), siehe Vorlage unten,
       und mit `subagent wait` auf ihn warten. Vorher nichts am Code ändern.
-   2. Stellt er **Fragen** (mehrdeutige Anforderung, z. B. „ist 200+10% gleich 220 oder 200,1?“):
-      den Nutzer fragen, nicht selbst entscheiden.
-   3. **`ld_red`** mit seinen Testdateien. Lehnt `ld_red` ab, weil die Tests schon grün sind:
+      Gib ihm nur die Anforderungen, wie sie im Lauf stehen (Ziel, Planzeile, Feedback in den
+      Worten des Nutzers) – **keine erwarteten Werte, Formeln oder Lösungen**. Was der Nutzer
+      nicht festgelegt hat, legst auch du nicht fest; sonst ist der Test-Schreiber nicht mehr
+      unabhängig.
+   2. Liefert er **FRAGEN**: **alle** dem Nutzer vorlegen, als Frage am Ende deiner Antwort
+      (z. B. „Soll 200+10% gleich 220 oder 200,1 sein?“), und **auf die Antwort warten** – nicht
+      selbst entscheiden, nicht mit einer Annahme weiterbauen. Die Antwort mit `subagent send`
+      an den Test-Schreiber geben, damit er die Tests ergänzt. Sagt der Nutzer „egal“ oder
+      „entscheide du“, bleibt der Fall ungetestet und steht im Fazit.
+   3. **`ld_red`** mit seinen Testdateien, erst wenn keine Frage mehr offen ist. Lehnt `ld_red` ab, weil die Tests schon grün sind:
       Test-Schreiber nachschärfen lassen.
    4. **Bauen bis grün.** Die Testdateien nicht ändern. Ist ein Test falsch, dem Nutzer sagen;
       nur mit seinem Einverständnis ändern und `testChangeReason` bei `ld_publish` angeben.
@@ -88,8 +95,9 @@ subagent spawn
   cwd: "<Repo-Pfad>"
   run_in_background: true
   prompt: "Du bist Test-Schreiber für v<N>. Schreibe NUR Tests, keinen Produktionscode.
-           Anforderungen (aus ld_status): Ziel '<Ziel>', Planzeile '<Planzeile vN>',
-           offenes Feedback: <Liste>. Bestehende Tests nicht ändern; neue Datei(en) anlegen.
+           Anforderungen (aus ld_status, wörtlich): Ziel '<Ziel>', Planzeile '<Planzeile vN>',
+           offenes Feedback: <Liste>. Weitere Vorgaben gibt es nicht – was hier nicht steht,
+           ist offen. Bestehende Tests nicht ändern; neue Datei(en) anlegen.
            Prüfe das Verhalten von außen (CLI-Aufruf und Ausgabe, sichtbarer Seiteninhalt,
            öffentliche Schnittstelle), nicht interne Details. Leite Seiteneffekte um
            (Dateien, HOME, Umgebungsvariablen in temporäre Verzeichnisse) – Tests dürfen nichts
