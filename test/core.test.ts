@@ -232,10 +232,12 @@ test('promptSection carries the goal and no-screenshot rules', () => {
   assert.match(p, /Keine Bildschirmfotos/);
   const t = promptSection({ ...newRun('Ziel', 20 * 60_000, 0), tdd: true, testCommand: 'npm test' }, 0);
   assert.match(t, /keine erwarteten Werte oder Lösungen/);
-  assert.match(t, /FRAGEN des Test-Schreibers alle dem Nutzer stellen/);
+  assert.match(t, /FRAGEN nur zu Dingen, die das Ergebnis ändern/);
   assert.match(t, /Immer nur eine Version zur Zeit/);
   assert.match(t, /fragt nie selbst \(kein ask_user_question\)/);
   assert.match(t, /Antworten wörtlich per subagent send/);
+  assert.match(t, /Höchstens eine Fragerunde pro Version/);
+  assert.match(t, /Nie eine Prüfung umgehen/);
 });
 
 test('graceOver only after the grace period of an open run with a sent wrap-up', () => {

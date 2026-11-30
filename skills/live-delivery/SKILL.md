@@ -73,19 +73,26 @@ den Rot-Schritt der Version und grüne Tests.
       Worten des Nutzers) – **keine erwarteten Werte, Formeln oder Lösungen**. Was der Nutzer
       nicht festgelegt hat, legst auch du nicht fest; sonst ist der Test-Schreiber nicht mehr
       unabhängig.
-   2. Liefert er **FRAGEN**: **alle** dem Nutzer vorlegen, als Frage am Ende deiner Antwort
-      (z. B. „Soll 200+10% gleich 220 oder 200,1 sein?“), und **auf die Antwort warten** – nicht
-      selbst entscheiden, nicht mit einer Annahme weiterbauen. Die Antworten des Nutzers
+   2. Liefert er **FRAGEN** (höchstens wenige, nur zu Dingen, die das Ergebnis ändern):
+      dem Nutzer vorlegen, als Frage am Ende deiner Antwort (z. B. „Soll 200+10% gleich 220 oder
+      200,1 sein?“), und **auf die Antwort warten** – nicht selbst entscheiden. Die Antworten
       **wörtlich** mit `subagent send` an den Test-Schreiber geben (Frage + Antwort, ohne eigene
-      Beispiele, Umrechnungen oder Zusammenfassungen), damit er die Tests ergänzt. Sagt der Nutzer „egal“ oder
-      „entscheide du“, bleibt der Fall ungetestet und steht im Fazit.
-   3. **`ld_red`** mit seinen Testdateien, erst wenn keine Frage mehr offen ist. Lehnt `ld_red` ab, weil die Tests schon grün sind:
+      Beispiele, Umrechnungen oder Zusammenfassungen), damit er die Tests ergänzt. Sagt der
+      Nutzer „egal“ oder „entscheide du“, bleibt der Fall ungetestet und steht im Fazit.
+      **Höchstens eine Fragerunde pro Version.** Kommen danach neue Fragen, nicht wieder
+      fragen: der Test-Schreiber nimmt eine übliche Lösung und nennt sie im Bericht; du nennst
+      sie im Fazit.
+   3. **`ld_red`** mit seinen Testdateien. Lehnt `ld_red` ab, weil die Tests schon grün sind:
       Test-Schreiber nachschärfen lassen.
    4. **Bauen bis grün.** Die Testdateien nicht ändern. Ist ein Test falsch, dem Nutzer sagen;
       nur mit seinem Einverständnis ändern und `testChangeReason` bei `ld_publish` angeben.
    5. Reviewer (siehe unten) – er prüft jetzt vor allem Randfälle und Nebenwirkungen, die kein
       Test abdeckt (z. B. Schreiben ins Home-Verzeichnis, sehr große/tiefe Eingaben).
    6. **`ld_publish`** – läuft die Tests selbst und liefert nur bei grün.
+   - **Nie eine Prüfung umgehen:** vor `ld_red` keinen Produktionscode schreiben, auch nicht
+     „schon mal vorbereitet“. Nichts verschieben, verstecken oder umbenennen (z. B. nach `/tmp`),
+     damit `ld_red` oder `ld_publish` es nicht sehen. Lehnt eine Prüfung ab, die Ursache beheben
+     – nicht die Prüfung austricksen. Geht es nicht anders, den Nutzer fragen.
    - **Immer nur eine Version zur Zeit:** den Test-Schreiber für die nächste Version erst
      starten, wenn die laufende geliefert ist. Keine Tests für spätere Versionen vorab schreiben
      lassen und keine Testdateien beiseiteschieben (z. B. nach `/tmp`) – die nächste Version
@@ -107,11 +114,17 @@ subagent spawn
            öffentliche Schnittstelle), nicht interne Details. Leite Seiteneffekte um
            (Dateien, HOME, Umgebungsvariablen in temporäre Verzeichnisse) – Tests dürfen nichts
            außerhalb des Repos verändern. Führe '<testCommand>' aus und zeige, dass die neuen
-           Tests rot sind. Ist eine Anforderung mehrdeutig, entscheide nicht und teste sie nicht,
-           sondern liste sie unter FRAGEN. Frag NICHT selbst (kein ask_user_question, nicht auf
+           Tests rot sind. Prüfe, was das Ergebnis und das sichtbare Verhalten bestimmt (Werte,
+           Erfolg/Fehler, Exit-Code ≠ 0, ob etwas auf stdout bzw. stderr erscheint) – nicht den
+           genauen Wortlaut von Meldungen, Leerzeichen, Zeilenumbrüche oder Formatierung, wenn
+           der Nutzer sie nicht verlangt hat. Ist eine Anforderung mehrdeutig UND ändert sie das
+           Ergebnis (z. B. ob 200+10% gleich 220 oder 200,1 ist), entscheide nicht, teste sie
+           nicht, sondern liste sie unter FRAGEN – höchstens 5, die wichtigsten zuerst. Bei allem
+           anderen (Wortlaut, Format, exotische Fälle) nimm eine übliche Lösung, prüfe sie
+           höchstens grob und nenne sie unter ANNAHMEN. Frag NICHT selbst (kein ask_user_question, nicht auf
            eine Antwort warten) – deine Fragen stellt der Haupt-Agent dem Nutzer; die Antworten
            bekommst du danach. Beende deine Arbeit mit dem Bericht:
-           DATEIEN, ROT (welche Tests, Ausgabe), FRAGEN."
+           DATEIEN, ROT (welche Tests, Ausgabe), FRAGEN, ANNAHMEN."
 ```
 
 ## Subagents (nur wenn das `subagent`-Tool da ist, also in herdr mit pier)
