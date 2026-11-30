@@ -1,108 +1,131 @@
 # pi-live-delivery
 
-pi-Erweiterung: pi liefert eine längere Aufgabe in **lauffähigen, getaggten Versionen**
-innerhalb eines **Zeitbudgets**. Du schaust zu, probierst Versionen aus und schreibst Feedback
-ins Fenster. Zusammen mit [pier](../pier) bauen Subagents unabhängige Teile parallel in eigenen
-Worktrees, und ein Reviewer prüft jede Version vor der Lieferung.
+A pi extension: pi delivers a longer task as **runnable, tagged versions** within a **time
+budget**. You watch, try out versions and type feedback into the window. Together with
+[pier](https://github.com/July24/pier), subagents build independent parts in parallel in their own
+worktrees, and a reviewer checks the versions before delivery.
 
-Konzept nach dem [Qwen Live Delivery Plugin](https://github.com/QwenLM/Qwen-Live-Delivery-Plugin)
-(Codex), neu geschrieben für pi. Kein Server, kein Dashboard: Fortschritt zeigen pier
-(`/todos`, `/pier-tree`), die Herdr-App und die Statuszeile `LD · v2 · 12 Min übrig`.
+Concept based on the [Qwen Live Delivery Plugin](https://github.com/QwenLM/Qwen-Live-Delivery-Plugin)
+(Codex), rewritten for pi. No server, no dashboard: progress is shown by pier (`/todos`,
+`/pier-tree`), the Herdr app and the status line `LD · medium · v2 · 12 Min übrig`.
 
-## Installieren
+The extension's messages, prompts and skill are written in German.
 
-Voraussetzungen: Node ≥ 22, pi ≥ 1.5, git. Für Subagents: pier im herdr-core-Terminal.
+## Install
+
+Requirements: Node ≥ 22, pi ≥ 1.5, git. For subagents: pier in a herdr-core terminal.
 
 ```sh
-cd ~/_work/_code/pi-pier-test/live-delivery
-npm install --ignore-scripts      # nur für Tests/Typecheck nötig
-pi install ./                      # registriert Erweiterung + Skill
+git clone https://github.com/mkrech/pi-live-delivery.git
+cd pi-live-delivery
+npm install --ignore-scripts      # only needed for tests/typecheck
+pi install ./                      # registers the extension + skill
 ```
 
-Deinstallieren: `pi remove <pfad>/live-delivery`.
+Uninstall: `pi remove <path>/pi-live-delivery`.
 
-## Benutzen
+Instead of installing globally you can load it per project with `.pi/settings.json`:
+
+```json
+{ "packages": ["../path/to/pi-live-delivery"] }
+```
+
+## Usage
 
 ```text
-/ld Todo-CLI in Python mit add, list, done 20m
+/ld Todo CLI in Python with add, list, done 20m
 ```
 
-| Befehl | Wirkung |
+| Command | Effect |
 |---|---|
-| `/ld <aufgabe> [20m]` | Lauf starten. Prüft git (bietet `git init` und einen Ausgangs-Commit an) |
-| `/ld <aufgabe> 20m fast\|medium\|strong` | Modus: `fast` ohne Reviewer, `medium` (Standard) ein Reviewer vor der letzten Version, `strong` Reviewer vor jeder Version |
-| `/ld <aufgabe> 20m tdd` | Lauf im TDD-Modus: Tests zuerst (siehe unten); kombinierbar mit jedem Modus, z. B. `strong tdd` |
-| `/ld mode <modus>` | Modus mitten im Lauf wechseln; der Agent bekommt die neue Regel sofort |
-| `/ld status` | Restbudget, Plan, Versionen, offenes Feedback, geladener Stand der Erweiterung (`pi-live-delivery 0.2.0 (2e7cc8f)`, `+` = nicht committet) |
-| `/ld budget 30m` | Gesamtbudget ändern |
-| `/ld stop` | Abschluss anfordern: letzte Version, dann `ld_done` |
-| `/ld versions` | gelieferte Versionen |
-| `/ld versions 2` | v2 als Worktree neben dem Repo auschecken (`<repo>-ld-v2`) und Vorschau-Kommando zeigen |
+| `/ld <task> [20m]` | Start a run. Checks git (offers `git init` and an initial commit) |
+| `/ld <task> 20m fast\|medium\|strong` | Mode: `fast` without reviewer, `medium` (default) one reviewer before the last version, `strong` a reviewer before every version |
+| `/ld <task> 20m tdd` | Run in TDD mode: tests first (see below); combines with any mode, e.g. `strong tdd` |
+| `/ld mode <mode>` | Switch the mode mid-run; the agent gets the new rule immediately |
+| `/ld status` | Remaining budget, plan, versions, open feedback, loaded build of the extension (`pi-live-delivery 0.2.0 (0663bfa)`, `+` = uncommitted changes) |
+| `/ld budget 30m` | Change the total budget |
+| `/ld stop` | Request the wrap-up: last version, then `ld_done` |
+| `/ld versions` | Delivered versions |
+| `/ld versions 2` | Check out v2 as a worktree next to the repo (`<repo>-ld-v2`) and show the preview command |
 
-Ein neuer Lauf im selben Repo **zählt weiter**: existieren schon Tags `ld/v1`…`ld/vN`, startet er
-bei v(N+1), und die alten Tags bleiben unangetastet. So kollidiert ein zweiter Lauf nicht mit dem
-ersten, und `/ld versions <n>` checkt auch Versionen aus früheren Läufen aus (Fallback auf den
-Repo-Tag).
+A new run in the same repo **continues the numbering**: if tags `ld/v1`…`ld/vN` already exist, it
+starts at v(N+1) and leaves the old tags untouched. A second run never collides with the first,
+and `/ld versions <n>` also checks out versions from earlier runs (falling back to the repo tag).
 
-Alles, was du während eines Laufs normal ins Fenster tippst, gilt als **Feedback**. Es fließt in
-die nächste Version ein und wird beim nächsten `ld_publish` als erledigt markiert.
+Everything you type into the window during a run counts as **feedback**. It goes into the next
+version and is marked as done on the next `ld_publish`. Bare "go on" messages (`weiter`,
+`mach weiter`, `ok`, `go on`, …) only restart the agent and are not recorded as feedback.
 
-## Was die Erweiterung tut
+## What the extension does
 
-| Teil | Verhalten |
+| Part | Behaviour |
 |---|---|
-| `ld_begin` | Ziel + Versionsplan festhalten (auch ohne `/ld` aufrufbar, dann mit `goal`/`budget`); im TDD-Modus auch `testCommand` |
-| `ld_red` | TDD: neue Testdateien als Rot-Schritt committen (`ld: vN rot – …`). Nur Testdateien geändert, Tests müssen fehlschlagen |
-| `ld_publish` | `git add -A`, Commit `ld: vN – …`, annotierter Tag `ld/vN`, Diffstat zur Vorversion. Im TDD-Modus: braucht den Rot-Schritt, führt die Tests aus, liefert nur bei grün; geänderte rote Tests nur mit `testChangeReason`, ohne Rot-Schritt nur mit `withoutTest` |
-| `ld_status` | Status für den Agent |
-| `ld_done` | Lauf beenden mit Fazit |
-| Weitermachen | Hook `agent_before_settle`: solange Budget übrig ist, kommt eine Weiter-Nachricht |
-| Abschluss | Budget um oder `/ld stop`: genau eine Abschluss-Nachricht, danach endet der Lauf. Arbeitet der Agent über das Budget hinaus, wird sie nach dem nächsten Tool-Aufruf als Steer eingespielt. Kommt 3 Min nach der Abschluss-Nachricht kein `ld_done`, bricht live-delivery den Agent ab und schließt den Lauf (nicht Geliefertes bleibt unkommittet liegen) |
-| Prompt | Während eines Laufs: Ziel, Restbudget, Arbeitsweise im Systemprompt |
-| Zustand | Session-Einträge (übersteht `/resume`), Kopie in `.ld/state.json` (nie committet) |
-| Sperre | Ein Lauf pro Arbeitsstand: `.ld/lock` (Lauf, Session, Prozess, Lebenszeichen). Eine zweite pi-Session im selben Checkout kann keinen Lauf starten und `ld_publish` liefert nicht, wenn ein anderer Lauf die Sperre hat. Verwaiste Sperren (Prozess beendet oder 10 Min ohne Lebenszeichen) übernimmt `/ld` nach Rückfrage. Parallel arbeiten: eigener Worktree |
-| Geladener Stand | pi lädt die Erweiterung nur beim Start. Sind die Dateien seitdem geändert, warnt `/ld status`, und `/ld` fragt vor dem Start nach. Nach Änderungen pi in **allen** Tabs neu starten |
-| Session-Name | Beim Start heißt die Session `LD · <Ziel>`, damit `/resume` sie von den Sessions der pier-Worker (Reviewer, Builder) unterscheidet |
+| `ld_begin` | Record goal + version plan (also callable without `/ld`, then with `goal`/`budget`/`mode`/`tdd`); in TDD mode also `testCommand` |
+| `ld_red` | TDD: commit the new test files as the red step (`ld: vN rot – …`). Only test files may be changed, the tests must fail |
+| `ld_publish` | `git add -A`, commit `ld: vN – …`, annotated tag `ld/vN`, diffstat against the previous version. In TDD mode: needs the red step, runs the tests and only delivers when green; changed red tests only with `testChangeReason`, no red step only with `withoutTest` |
+| `ld_status` | Status for the agent |
+| `ld_done` | End the run with a conclusion |
+| Keep going | Hook `agent_before_settle`: while budget remains, a continue message is sent |
+| Wrap-up | Budget over or `/ld stop`: exactly one wrap-up message, then the run ends. If the agent keeps working past the budget, it is steered in after the next tool call. If there is no `ld_done` 3 min after the wrap-up message, live-delivery aborts the agent and closes the run (undelivered work stays uncommitted) |
+| Prompt | During a run: goal, remaining budget, mode and working rules in the system prompt |
+| State | Session entries (survives `/resume`), copy in `.ld/state.json` (never committed) |
+| Lock | One run per working tree: `.ld/lock` (run, session, process, heartbeat). A second pi session in the same checkout cannot start a run, and `ld_publish` refuses when another run holds the lock. Stale locks (process gone or no heartbeat for 10 min) can be taken over by `/ld` after confirmation. To work in parallel, use a separate worktree |
+| Loaded build | pi loads the extension only at startup. If the files changed since then, `/ld status` warns and `/ld` asks before starting. After changes, restart pi in **all** tabs |
+| Session name | On start the session is named `LD · <goal>`, so `/resume` tells it apart from pier worker sessions (reviewer, builder) |
 
-Schutzregeln beim Weitermachen:
+Guards for keeping going:
 
-- kein Weiter nach Abbruch (Esc) oder Fehler,
-- kein Weiter, wenn eine andere Erweiterung schon weitermacht (z. B. pier),
-- kein Weiter, wenn die letzte Antwort mit einer **Frage an dich** endet,
-- nach 2 Weiter-Runden ohne jede Tool-Aktivität pausiert die Schleife (Hinweis in der UI);
-  deine nächste Nachricht startet sie wieder,
-- in pier-Workern (`PI_HERDR_SUBAGENT=1`) ist die Erweiterung komplett passiv.
+- no continue after an abort (Esc) or an error,
+- no continue when another extension is already continuing (e.g. pier),
+- no continue when the last answer ends with a **question to you**,
+- after 2 continue rounds without any tool activity the loop pauses (notice in the UI); your next
+  message restarts it,
+- inside pier workers (`PI_HERDR_SUBAGENT=1`) the extension is completely passive.
 
-## TDD-Modus
+## Modes
 
-`/ld Taschenrechner als Python-CLI 20m tdd` – pro Version schreibt ein Test-Schreiber-Subagent
-zuerst die Tests (Verhalten von außen, Seiteneffekte umgeleitet, mehrdeutige Anforderungen als
-Fragen an dich). Der Haupt-Agent ruft `ld_red` auf (nur Testdateien, Tests rot → eigener Commit),
-baut bis grün, ohne die Tests zu ändern, und liefert mit `ld_publish` (Tests werden ausgeführt).
-Die git-Geschichte zeigt pro Version erst `ld: vN rot – …`, dann `ld: vN – …`.
+| Mode | Reviewer |
+|---|---|
+| `fast` | none – the agent tests itself and delivers |
+| `medium` | **one per run**, before the `ld_publish` of the last version |
+| `strong` | before **every** `ld_publish` from v2 on (optional for the first version) |
+
+The mode is independent of TDD and can be switched mid-run with `/ld mode <mode>`.
+
+## TDD mode
+
+`/ld Calculator as a Python CLI 20m tdd` – for each version a test-writer subagent writes the
+tests first (behaviour from the outside, side effects redirected). Ambiguities that change the
+result come back as at most a few questions to you, in one round per version; details such as
+wording or formatting are decided by the test writer as assumptions. The main agent calls
+`ld_red` (only test files, tests red → separate commit), builds until green without changing the
+tests, and delivers with `ld_publish` (which runs the tests). The git history shows
+`ld: vN rot – …` first, then `ld: vN – …` for each version. Only one version at a time: the test
+writer for the next version starts after the current one is delivered.
 
 ## Skill
 
-`skills/live-delivery/SKILL.md` beschreibt die Arbeitsweise: minimale v1, jede Version bauen →
-testen → Review-Subagent → `ld_publish`, Builder-Subagents ab v2 mit `isolate`, höchstens 3
-Worker. Anpassen ohne Code-Änderung.
+`skills/live-delivery/SKILL.md` describes the way of working: minimal v1, each version build →
+test → review (depending on the mode) → `ld_publish`, builder subagents from v2 with `isolate`,
+at most 3 workers, the TDD flow with a test-writer template, and the wrap-up rules. Adjust it
+without changing code.
 
-## Entwickeln
+## Development
 
 ```sh
-npm test           # node --test (Kernlogik, git gegen Wegwerf-Repos, Erweiterung mit Mock-pi)
-npm run typecheck  # tsc gegen die pi-Typen
+npm test           # node --test (core logic, git against throwaway repos, extension with a mock pi)
+npm run typecheck  # tsc against the pi types
 ```
 
-| Datei | Inhalt |
+| File | Content |
 |---|---|
-| `src/core.ts` | reine Logik: Zustand, Budget, Weiter-Entscheidung, Texte |
-| `src/git.ts` | git: Repo-Prüfung, Commit, Tag, Worktree |
-| `src/build-info.ts` | geladener Stand: Version, Commit, Änderungen seit dem Start von pi |
-| `src/index.ts` | Verdrahtung mit pi: Befehl, Tools, Hooks |
-| `ld-briefing.md` | Vorgeschichte, Entscheidungen, offene Punkte |
+| `src/core.ts` | pure logic: state, budget, continue decision, modes, TDD, texts |
+| `src/git.ts` | git: repo check, commit, tag, worktree, test run, red commit |
+| `src/build-info.ts` | loaded build: version, commit, changes since pi started |
+| `src/index.ts` | wiring with pi: command, tools, hooks |
+| `ld-briefing.md` | background, decisions, open points (German) |
 
-## Noch nicht drin (bewusst)
+## Not included (on purpose)
 
-Browser-Dashboard / herdr-Board, eigene Feedback-Weiterleitung an einzelne Worker (läuft über
-den Master mit `subagent send`), Tester-Skill `validate-version`, SQLite.
+Browser dashboard / herdr board, direct feedback routing to individual workers (goes through the
+master with `subagent send`), tester skill `validate-version`, SQLite.
