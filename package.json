@@ -6,7 +6,8 @@
   "type": "module",
   "keywords": ["pi-package", "pi", "pi-extension", "live-delivery", "pier"],
   "engines": { "node": ">=22" },
-  "files": ["src", "skills", "README.md"],
+  "files": ["src", "bin", "skills", "README.md"],
+  "bin": { "ld-status": "bin/ld-status.ts" },
   "pi": {
     "extensions": ["./src/index.ts"],
     "skills": ["./skills"]

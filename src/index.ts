@@ -32,6 +32,7 @@ const HELP = [
   '                        Lauf starten (Standard: 20 Min, medium). fast = ohne Reviewer,',
   '                        medium = ein Reviewer am Ende, strong = Reviewer vor jeder Version; tdd = Tests zuerst',
   '  /ld mode <fast|medium|strong>  Modus mitten im Lauf wechseln',
+  '  /ld board            Übersicht aller Versionen in einem eigenen Fenster neben pi (herdr)',
   '  /ld status            Restbudget, Plan, Versionen, offenes Feedback',
   '  /ld budget 30m        Gesamtbudget ändern',
   '  /ld stop              Abschluss anfordern (letzte Version, dann ld_done)',
@@ -321,6 +322,52 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
     } catch {
       /* naming is a convenience */
     }
+  }
+
+  /**
+   * Open the run board (bin/ld-status.ts --watch) in its own pane next to pi:
+   * herdr-core via `hc run` in the same app tab, classic herdr via `herdr pane split`,
+   * otherwise return the command to run by hand.
+   */
+  async function openBoard(ctx: ExtensionContext): Promise<{ ok: boolean; message: string }> {
+    const r = root ?? (await ensureRoot(ctx.cwd)) ?? ctx.cwd;
+    const script = join(extensionDir, 'bin', 'ld-status.ts');
+    const argv = ['node', script, '--watch', r];
+    const manual = `Im Terminal neben pi: ${argv.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`;
+    const hcId = process.env.HC_TERMINAL_ID;
+    if (hcId) {
+      const labels: string[] = [];
+      const self = await exec('hc', ['get', hcId, '--json'], { cwd: r, timeout: 10_000 });
+      try {
+        const l = (JSON.parse(self.stdout) as { labels?: Record<string, string> }).labels ?? {};
+        for (const k of ['herdr.space', 'herdr.tab']) if (l[k]) labels.push('--label', `${k}=${l[k]}`);
+      } catch {
+        /* no placement: core still starts it, the app lists it under pi */
+      }
+      const name = `ld-board-${hcId.replace(/[^a-z0-9]/gi, '').toLowerCase()}`.slice(0, 32);
+      const run = await exec('hc', ['run', '--bg', '--name', name, '--no-notify', '--cwd', r, ...labels, '--', ...argv], { cwd: r, timeout: 15_000 });
+      if (run.code === 0) return { ok: true, message: `Übersicht geöffnet (herdr-core-Terminal ${name}). Schließen: Strg+C im Fenster.` };
+      const why = (run.stderr || run.stdout).trim().split('\n')[0];
+      if (/name|exists|taken|unique/i.test(why)) return { ok: true, message: `Die Übersicht ist schon offen (${name}).` };
+      return { ok: false, message: `hc run fehlgeschlagen${why ? `: ${why}` : ''}. ${manual}` };
+    }
+    if (process.env.HERDR_ENV === '1') {
+      const split = await exec('herdr', ['pane', 'split', '--current', '--direction', 'right', '--ratio', '0.3', '--cwd', r], { cwd: r, timeout: 15_000 });
+      const out = `${split.stdout}\n${split.stderr}`;
+      let pane: string | undefined;
+      try {
+        const j = JSON.parse(split.stdout) as Record<string, unknown>;
+        pane = String(j.pane_id ?? j.id ?? (j.pane as Record<string, unknown> | undefined)?.id ?? '') || undefined;
+      } catch {
+        pane = /\b(?:pane[_ -]?id|id)\W+([\w:.-]+)/i.exec(out)?.[1] ?? out.trim().split(/\s+/).pop();
+      }
+      if (split.code === 0 && pane) {
+        const run = await exec('herdr', ['pane', 'run', pane, ...argv], { cwd: r, timeout: 15_000 });
+        if (run.code === 0) return { ok: true, message: 'Übersicht rechts neben pi geöffnet.' };
+      }
+      return { ok: false, message: `herdr konnte kein Fenster öffnen. ${manual}` };
+    }
+    return { ok: false, message: `Weder herdr-core noch herdr erkannt. ${manual}` };
   }
 
   function endRun(fazit: string | undefined): void {
@@ -639,9 +686,9 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
   // ── command ────────────────────────────────────────────────────────────────
 
   pi.registerCommand('ld', {
-    description: 'Live-Delivery: /ld <aufgabe> [20m] | status | stop | budget <dauer> | versions [n] | mode <fast|medium|strong>',
+    description: 'Live-Delivery: /ld <aufgabe> [20m] | status | stop | budget <dauer> | versions [n] | mode <fast|medium|strong> | board',
     getArgumentCompletions: (prefix) =>
-      ['status', 'stop', 'budget ', 'versions', 'mode fast', 'mode medium', 'mode strong', 'help']
+      ['status', 'stop', 'budget ', 'versions', 'board', 'mode fast', 'mode medium', 'mode strong', 'help']
         .filter((c) => c.startsWith(prefix))
         .map((c) => ({ value: c, label: c.trim() })),
     async handler(args, ctx) {
@@ -656,6 +703,11 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       const build = `${formatBuild(loaded)}${stale ? `\n⚠ ${stale}` : ''}`;
       if (cmd.kind === 'help') return say(`${HELP}\n\n${build}`);
       if (cmd.kind === 'status') return say(`${statusText(state, now())}\n\n${build}`, stale ? 'warning' : 'info');
+
+      if (cmd.kind === 'board') {
+        const b = await openBoard(ctx);
+        return say(b.message, b.ok ? 'info' : 'warning');
+      }
 
       if (cmd.kind === 'mode') {
         if (!cmd.mode) return say(`Modus "${cmd.raw}" gibt es nicht. Möglich: ${MODES.join(', ')}.${state ? ` Aktuell: ${modeOf(state)}.` : ''}`, cmd.raw ? 'error' : 'info');

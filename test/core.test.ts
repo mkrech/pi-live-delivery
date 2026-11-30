@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_BUDGET_MS, MAX_IDLE_CONTINUES, STATE_ENTRY, continueMessage, decideSettle, endsWithQuestion, formatDuration,
-  LOCK_STALE_MS, WRAPUP_GRACE_MS, checkLock, formatSpecDocs, pickSpecDocs, graceOver, wrapupMessage, isControlInput, lastAssistantText, newRun, parseLock, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
+  LOCK_STALE_MS, WRAPUP_GRACE_MS, checkLock, currentPlanItem, renderBoard, formatSpecDocs, pickSpecDocs, graceOver, wrapupMessage, isControlInput, lastAssistantText, newRun, parseLock, nextVersion, parseCommand, parseDuration, promptSection, remainingMs,
   stateFromEntries, statusText, type SettleInput,
 } from '../src/core.ts';
 
@@ -47,6 +47,7 @@ test('parseCommand', () => {
   assert.deepEqual(parseCommand('Rechner 20m strong tdd'), { kind: 'start', goal: 'Rechner', budgetMs: 20 * MIN, tdd: true, mode: 'strong' });
   assert.deepEqual(parseCommand('Rechner FAST'), { kind: 'start', goal: 'Rechner', budgetMs: DEFAULT_BUDGET_MS, tdd: false, mode: 'fast' });
   assert.deepEqual(parseCommand('fast'), { kind: 'start', goal: 'fast', budgetMs: DEFAULT_BUDGET_MS, tdd: false, mode: 'medium' });
+  assert.deepEqual(parseCommand('board'), { kind: 'board' });
   assert.deepEqual(parseCommand('mode strong'), { kind: 'mode', mode: 'strong', raw: 'strong' });
   assert.deepEqual(parseCommand('mode turbo'), { kind: 'mode', mode: undefined, raw: 'turbo' });
   assert.deepEqual(parseCommand('tdd'), { kind: 'start', goal: 'tdd', budgetMs: DEFAULT_BUDGET_MS, tdd: false, mode: 'medium' });
@@ -282,4 +283,27 @@ test('requirement docs: picked from repo paths, listed in prompt and status', ()
   assert.match(promptSection(s, 0), /Anforderungen: GLOSSARY\.md, docs\/adr\/0001-cli\.md\. Sie gelten für Plan, Bau, Tests und Review/);
   assert.match(statusText(s, 0), /\nAnforderungen: GLOSSARY\.md, docs\/adr\/0001-cli\.md/);
   assert.doesNotMatch(promptSection(newRun('Ziel', 20 * MIN, 0), 0), /Anforderungen:/);
+});
+
+test('renderBoard: goal, mode, budget, what is being built, all versions newest first, open feedback', () => {
+  assert.deepEqual(renderBoard(undefined, 0), ['LD · kein Lauf', '', 'Starten in pi: /ld <aufgabe> [20m]']);
+  const s = { ...newRun('Abfahrtstafel', 20 * MIN, 0, ['v1: Tafel', 'v2: Live-Daten', 'v3: Logo'], 1), mode: 'strong' as const, tdd: true };
+  s.versions.push(
+    { n: 1, tag: 'ld/v1', summary: 'v1: Tafel mit Live-Daten', commit: 'a', at: new Date(2026, 10, 30, 21, 45).getTime(), feedbackIncluded: 0 },
+    { n: 2, tag: 'ld/v2', summary: 'Single-Page', commit: 'b', at: new Date(2026, 10, 30, 21, 54).getTime(), feedbackIncluded: 4 },
+  );
+  s.feedback.push({ at: 1, text: 'Logo vor die Uhr' });
+  const l = renderBoard(s, 7 * MIN, 60);
+  assert.equal(l[0], 'LD · Abfahrtstafel');
+  assert.equal(l[1], 'strong+tdd · 13 Min übrig · Budget 20 Min');
+  assert.equal(l[3], 'baut v3: Logo');
+  assert.equal(l[5], 'Versionen (2):');
+  assert.equal(l[6], '  v2 21:54 Single-Page [+4 Feedback]');
+  assert.equal(l[7], '  v1 21:45 Tafel mit Live-Daten');
+  assert.deepEqual(l.slice(-2), ['Feedback offen: 1', '  „Logo vor die Uhr“']);
+  assert.ok(renderBoard({ ...s, goal: 'x'.repeat(300) }, 0, 40).every((line) => line.length <= 40));
+  const done = { ...s, done: true, endedAt: new Date(2026, 10, 30, 22, 0).getTime(), fazit: 'fertig' };
+  assert.match(renderBoard(done, 0)[1], /beendet 22:00/);
+  assert.equal(renderBoard(done, 0).some((x) => x.startsWith('baut')), false);
+  assert.equal(currentPlanItem(s), 'v3: Logo');
 });

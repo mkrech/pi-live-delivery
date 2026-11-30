@@ -72,6 +72,7 @@ laden (ein Projekt-Eintrag ersetzt einen persönlichen):
 | `/ld stop` | Abschluss anfordern: letzte Version, dann `ld_done` |
 | `/ld versions` | gelieferte Versionen |
 | `/ld versions 2` | v2 als Worktree neben dem Repo auschecken (`<repo>-ld-v2`) und das Vorschau-Kommando zeigen |
+| `/ld board` | Übersicht des Laufs in einem eigenen Fenster neben pi: Ziel, Modus, Restbudget, woran gerade gebaut wird, **alle Versionen** (neueste oben) und offenes Feedback. In herdr-core über `hc run` im selben Tab, im klassischen herdr per Fensterteilung; sonst nennt es das Kommando |
 
 Ein neuer Lauf im selben Repo **zählt weiter**: Gibt es schon die Tags `ld/v1`…`ld/vN`, startet er
 bei v(N+1) und lässt die alten Tags unangetastet. Ein zweiter Lauf kollidiert so nie mit dem ersten,
@@ -81,6 +82,14 @@ Alles, was du während eines Laufs ins Fenster tippst, gilt als **Feedback**. Es
 nächste Version ein und wird beim nächsten `ld_publish` als erledigt markiert. Reine
 Weiter-Nachrichten (`weiter`, `mach weiter`, `ok`, `go on`, …) starten den Agent nur wieder und
 zählen nicht als Feedback.
+
+Die Übersicht gibt es auch ohne pi, z. B. in einem beliebigen Terminal:
+
+```sh
+node <pfad>/pi-live-delivery/bin/ld-status.ts --watch [projektordner]
+```
+
+Sie liest `.ld/state.json`, zeichnet sich bei jeder Änderung neu und zeigt auch beendete Läufe.
 
 ## Was die Erweiterung tut
 
@@ -197,6 +206,7 @@ npm run typecheck  # tsc gegen die pi-Typen
 |---|---|
 | `src/core.ts` | reine Logik: Zustand, Budget, Weiter-Entscheidung, Modi, TDD, Texte |
 | `src/git.ts` | git: Repo-Prüfung, Commit, Tag, Worktree, Testlauf, Rot-Commit |
+| `bin/ld-status.ts` | Übersicht des Laufs außerhalb von pi (`/ld board`) |
 | `src/build-info.ts` | geladener Stand: Version, Commit, Änderungen seit dem Start von pi |
 | `src/index.ts` | Verdrahtung mit pi: Befehl, Tools, Hooks |
 | `ld-briefing.md` | Vorgeschichte, Entscheidungen, offene Punkte |

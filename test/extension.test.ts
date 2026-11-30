@@ -754,3 +754,35 @@ test('requirement docs: none in the repo, nothing mentioned', async () => {
   assert.doesNotMatch(h.sentUser[0].c, /Anforderungen im Repo/);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('/ld board: outside herdr it tells the command to run by hand', async () => {
+  const dir = lockedRepo();
+  const saved = { hc: process.env.HC_TERMINAL_ID, herdr: process.env.HERDR_ENV };
+  delete process.env.HC_TERMINAL_ID;
+  delete process.env.HERDR_ENV;
+  try {
+    const h = harness(dir);
+    liveDelivery(h.pi);
+    await h.command('board');
+    assert.match(h.notes.at(-1) ?? '', /Weder herdr-core noch herdr erkannt\. Im Terminal neben pi: node .*bin\/ld-status\.ts --watch /);
+  } finally {
+    if (saved.hc !== undefined) process.env.HC_TERMINAL_ID = saved.hc;
+    if (saved.herdr !== undefined) process.env.HERDR_ENV = saved.herdr;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ld-status prints the board from .ld/state.json, also from a subfolder', async () => {
+  const dir = lockedRepo();
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Rechner 20m');
+  writeFileSync(join(dir, 'a.txt'), '1');
+  await h.tool('ld_publish', { summary: 'v1: Grundrechenarten' });
+  mkdirSync(join(dir, 'sub'));
+  const out = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'bin', 'ld-status.ts'), join(dir, 'sub')], { encoding: 'utf8' });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /^LD · Rechner\nmedium · .* übrig · Budget 20 Min/);
+  assert.match(out.stdout, /Versionen \(1\):\n  v1 \d\d:\d\d Grundrechenarten/);
+  rmSync(dir, { recursive: true, force: true });
+});

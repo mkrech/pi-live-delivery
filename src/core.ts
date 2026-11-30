@@ -159,6 +159,7 @@ export type LdCommand =
   | { kind: 'budget'; ms?: number; raw: string }
   | { kind: 'start'; goal: string; budgetMs: number; tdd: boolean; mode: Mode }
   | { kind: 'mode'; mode?: Mode; raw: string }
+  | { kind: 'board' }
   | { kind: 'help' };
 
 export function parseCommand(args: string): LdCommand {
@@ -166,6 +167,7 @@ export function parseCommand(args: string): LdCommand {
   if (!text || text === 'status') return { kind: 'status' };
   if (text === 'help' || text === '?') return { kind: 'help' };
   if (text === 'stop') return { kind: 'stop' };
+  if (text === 'board') return { kind: 'board' };
   const versions = /^versions?(?:\s+v?(\d+))?$/i.exec(text);
   if (versions) return { kind: 'versions', n: versions[1] ? Number(versions[1]) : undefined };
   const modeCmd = /^mode(?:\s+(\S+))?$/i.exec(text);
@@ -480,4 +482,57 @@ export function pickSpecDocs(paths: readonly string[]): string[] {
   return paths
     .filter((p) => top.has(p) || /^docs\/adr\/[^/]+\.md$/i.test(p))
     .sort((a, b) => (a.includes('/') === b.includes('/') ? a.localeCompare(b) : a.includes('/') ? 1 : -1));
+}
+
+// ── board: the whole run at a glance (ld-status, a pane next to pi) ─────────
+
+function oneLine(text: string, max: number): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  return max > 1 && t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+}
+
+function clock(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** Plan line of the version being built: the one starting with "v<n>", else by position. */
+export function currentPlanItem(s: RunState): string | undefined {
+  const n = nextVersion(s);
+  const tagged = s.plan.find((p) => new RegExp(`^\\s*v${n}\\b`, 'i').test(p));
+  if (tagged) return tagged;
+  const untagged = s.plan.every((p) => !/^\s*v\d+\b/i.test(p));
+  return untagged ? s.plan[n - s.firstVersion] : undefined;
+}
+
+/**
+ * Lines for the run board: goal, mode and budget, what is being built, every delivered version
+ * (newest first) and open feedback. `width` cuts long lines so a narrow pane stays readable.
+ */
+export function renderBoard(s: RunState | undefined, now: number, width = 60): string[] {
+  const w = Math.max(24, width);
+  if (!s) return ['LD · kein Lauf', '', 'Starten in pi: /ld <aufgabe> [20m]'];
+  const mode = `${modeOf(s)}${s.tdd ? '+tdd' : ''}`;
+  const rest = remainingMs(s, now);
+  const state = s.done
+    ? `beendet ${s.endedAt ? clock(s.endedAt) : ''}`.trim()
+    : s.stopRequested || s.wrapupSent || rest <= 0 ? 'schließt ab' : `${formatDuration(rest)} übrig`;
+  const lines = [oneLine(`LD · ${s.goal}`, w), oneLine(`${mode} · ${state} · Budget ${formatDuration(s.budgetMs)}`, w)];
+  if (!s.done) {
+    const red = s.tdd && currentRed(s) ? ' (rot)' : '';
+    const plan = currentPlanItem(s);
+    lines.push('', oneLine(`baut v${nextVersion(s)}${red}${plan ? `: ${plan.replace(/^\s*v\d+\s*[:\-–]\s*/i, '')}` : ''}`, w));
+  }
+  lines.push('', s.versions.length ? `Versionen (${s.versions.length}):` : 'Versionen: noch keine');
+  for (const v of [...s.versions].reverse()) {
+    const fb = v.feedbackIncluded ? ` [+${v.feedbackIncluded} Feedback]` : '';
+    lines.push(`  ${oneLine(`v${v.n} ${clock(v.at)}  ${v.summary.replace(/^\s*v\d+\s*[:\-–]\s*/i, '')}${fb}`, w - 2)}`);
+  }
+  const open = openFeedback(s);
+  if (open.length) {
+    lines.push('', `Feedback offen: ${open.length}`);
+    for (const f of open.slice(-3)) lines.push(`  ${oneLine(`„${f.text}“`, w - 2)}`);
+  }
+  if (s.done && s.fazit) lines.push('', oneLine(`Fazit: ${s.fazit}`, w * 3));
+  return lines;
 }
