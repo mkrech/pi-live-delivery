@@ -1,6 +1,6 @@
 {
   "name": "pi-live-delivery",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "pi extension: deliver long tasks as runnable, tagged versions within a time budget; pairs with pier for subagents",
   "license": "MIT",
   "type": "module",

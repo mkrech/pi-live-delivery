@@ -61,7 +61,7 @@ export function readBuildInfo(dir: string = EXTENSION_DIR): BuildInfo {
   return { version, commit, dirty, fingerprint: fingerprint(dir) };
 }
 
-/** "pi-live-delivery 0.1.0 (84ea50d)", with "+" for uncommitted changes. */
+/** "pi-live-delivery 0.2.0 (2e7cc8f)", with "+" for uncommitted changes. */
 export function formatBuild(b: BuildInfo): string {
   const c = b.commit ? ` (${b.commit}${b.dirty ? '+' : ''})` : '';
   return `pi-live-delivery ${b.version}${c}`;
