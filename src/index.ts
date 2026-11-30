@@ -17,8 +17,8 @@ import { join } from 'node:path';
 import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
-  CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, currentRed, WRAPUP_GRACE_MS, graceOver, checkLock, heldMessage, parseLock, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
-  isControlInput, lastAssistantText, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
+  CONTINUE_MESSAGE, DEFAULT_BUDGET_MS, MODES, modeOf, type Mode, currentRed, WRAPUP_GRACE_MS, graceOver, checkLock, heldMessage, parseLock, STATE_ENTRY, STOP_MESSAGE, WRAPUP_MESSAGE, budgetOver, decideSettle, formatDuration, isActive,
+  isControlInput, lastAssistantText, reviewRule, newRun, nextVersion, openFeedback, parseCommand, parseDuration, promptSection,
   remainingMs, stateFromEntries, statusText, wrapupMessage, type LockCheck, type RunLock, type RunState,
 } from './core.ts';
 import { EXTENSION_DIR, formatBuild, readBuildInfo, staleWarning } from './build-info.ts';
@@ -28,7 +28,10 @@ const STATUS_KEY = 'live-delivery';
 
 const HELP = [
   'Live-Delivery – Befehle:',
-  '  /ld <aufgabe> [20m] [tdd]  Lauf starten (Budget optional, Standard 20 Min; tdd = Tests zuerst)',
+  '  /ld <aufgabe> [20m] [fast|medium|strong] [tdd]',
+  '                        Lauf starten (Standard: 20 Min, medium). fast = ohne Reviewer,',
+  '                        medium = ein Reviewer am Ende, strong = Reviewer vor jeder Version; tdd = Tests zuerst',
+  '  /ld mode <fast|medium|strong>  Modus mitten im Lauf wechseln',
   '  /ld status            Restbudget, Plan, Versionen, offenes Feedback',
   '  /ld budget 30m        Gesamtbudget ändern',
   '  /ld stop              Abschluss anfordern (letzte Version, dann ld_done)',
@@ -176,7 +179,8 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
         const v = state.versions.length ? `v${state.versions.at(-1)!.n}` : 'noch keine Version';
         const rest = remainingMs(state, now());
         const budget = rest > 0 ? `${formatDuration(rest)} übrig` : 'Budget um';
-        ctx.ui.setStatus(STATUS_KEY, `LD · ${v} · ${budget}${state.stopRequested ? ' · Stopp' : ''}`);
+        const mode = `${modeOf(state)}${state.tdd ? '+tdd' : ''}`;
+        ctx.ui.setStatus(STATUS_KEY, `LD · ${mode} · ${v} · ${budget}${state.stopRequested ? ' · Stopp' : ''}`);
       } else {
         ctx.ui.setStatus(STATUS_KEY, undefined);
       }
@@ -396,6 +400,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       budget: Type.Optional(Type.String({ description: 'Time budget like "20m" or "1h" (only for a new run)' })),
       testCommand: Type.Optional(Type.String({ description: 'Shell command that runs all tests, exit code 0 = green (e.g. "python3 -m pytest -q"). Required in TDD mode.' })),
       tdd: Type.Optional(Type.Boolean({ description: 'Test-first mode for a new run started without /ld (with /ld: "/ld <aufgabe> 20m tdd")' })),
+      mode: Type.Optional(Type.Union([Type.Literal('fast'), Type.Literal('medium'), Type.Literal('strong')], { description: 'Review depth for a new run started without /ld: fast = no reviewer, medium = one reviewer at the end (default), strong = reviewer for every version' })),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       lastCtx = ctx;
@@ -416,7 +421,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
         const base = r0 ? await headCommit(exec, r0) : undefined;
         const stale = staleWarning(loaded, extensionDir);
         if (stale) lockNote += `\nHinweis für den Nutzer: ${stale}`;
-        state = newRun(params.goal, ms, now(), params.plan, highestExisting + 1, base, params.tdd === true);
+        state = newRun(params.goal, ms, now(), params.plan, highestExisting + 1, base, params.tdd === true, (params.mode as Mode | undefined) ?? undefined);
         nameSession(state.goal);
         if (r0) writeLock(r0, state);
         startTicker();
@@ -603,9 +608,9 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
   // ── command ────────────────────────────────────────────────────────────────
 
   pi.registerCommand('ld', {
-    description: 'Live-Delivery: /ld <aufgabe> [20m] | status | stop | budget <dauer> | versions [n]',
+    description: 'Live-Delivery: /ld <aufgabe> [20m] | status | stop | budget <dauer> | versions [n] | mode <fast|medium|strong>',
     getArgumentCompletions: (prefix) =>
-      ['status', 'stop', 'budget ', 'versions', 'help']
+      ['status', 'stop', 'budget ', 'versions', 'mode fast', 'mode medium', 'mode strong', 'help']
         .filter((c) => c.startsWith(prefix))
         .map((c) => ({ value: c, label: c.trim() })),
     async handler(args, ctx) {
@@ -620,6 +625,18 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       const build = `${formatBuild(loaded)}${stale ? `\n⚠ ${stale}` : ''}`;
       if (cmd.kind === 'help') return say(`${HELP}\n\n${build}`);
       if (cmd.kind === 'status') return say(`${statusText(state, now())}\n\n${build}`, stale ? 'warning' : 'info');
+
+      if (cmd.kind === 'mode') {
+        if (!cmd.mode) return say(`Modus "${cmd.raw}" gibt es nicht. Möglich: ${MODES.join(', ')}.${state ? ` Aktuell: ${modeOf(state)}.` : ''}`, cmd.raw ? 'error' : 'info');
+        if (!isActive(state)) return say('Kein aktiver Lauf. Den Modus gibst du beim Start mit: /ld <aufgabe> 20m strong', 'warning');
+        state.mode = cmd.mode;
+        persist();
+        updateStatus(ctx);
+        const message = { customType: CONTINUE_MESSAGE, content: `[live-delivery] Der Nutzer hat den Modus auf ${cmd.mode} gestellt. Ab jetzt: ${reviewRule(cmd.mode)}`, display: true };
+        if (ctx.isIdle()) pi.sendMessage(message, { triggerTurn: false });
+        else pi.sendMessage(message, { deliverAs: 'steer' });
+        return say(`Modus jetzt ${cmd.mode}.`);
+      }
 
       if (cmd.kind === 'budget') {
         if (!isActive(state)) return say('Kein aktiver Lauf.', 'warning');
@@ -731,7 +748,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       const highest = used.length ? Math.max(...used) : 0;
       if (highest > 0) say(`Repo hat schon Versionen bis v${highest}. Dieser Lauf startet bei v${highest + 1}; alte Tags bleiben unangetastet.`);
 
-      state = newRun(cmd.goal, cmd.budgetMs, now(), [], highest + 1, await headCommit(exec, r), cmd.tdd);
+      state = newRun(cmd.goal, cmd.budgetMs, now(), [], highest + 1, await headCommit(exec, r), cmd.tdd, cmd.mode);
       nameSession(state.goal);
       writeLock(r, state);
       activitySinceContinue = false;
@@ -740,7 +757,7 @@ export default function liveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps = 
       startTicker();
       updateStatus(ctx);
       pi.sendUserMessage(
-        `/skill:live-delivery Live-Delivery-Lauf: ${state.goal}\nBudget: ${formatDuration(state.budgetMs)}.\n`
+        `/skill:live-delivery Live-Delivery-Lauf: ${state.goal}\nBudget: ${formatDuration(state.budgetMs)}. Modus: ${modeOf(state)}${state.tdd ? ' + TDD' : ''} – ${reviewRule(modeOf(state))}\n`
         + (state.firstVersion > 1 ? `Das Repo hat schon Versionen bis v${state.firstVersion - 1}; dieser Lauf beginnt bei v${state.firstVersion}. Benenne den Plan entsprechend (v${state.firstVersion}: …).\n` : '')
         + (state.tdd
           ? `TDD-Modus (Tests zuerst): lege mit ld_begin den Versionsplan (auch als Todos) und das testCommand an. Dann pro Version: Test-Schreiber-Subagent (siehe Skill, Abschnitt TDD), ld_red, bauen bis grün, ld_publish. Beginne mit v${state.firstVersion}, so klein wie möglich.`

@@ -30,7 +30,9 @@ Deinstallieren: `pi remove <pfad>/live-delivery`.
 | Befehl | Wirkung |
 |---|---|
 | `/ld <aufgabe> [20m]` | Lauf starten. Prüft git (bietet `git init` und einen Ausgangs-Commit an) |
-| `/ld <aufgabe> 20m tdd` | Lauf im TDD-Modus: Tests zuerst (siehe unten) |
+| `/ld <aufgabe> 20m fast\|medium\|strong` | Modus: `fast` ohne Reviewer, `medium` (Standard) ein Reviewer vor der letzten Version, `strong` Reviewer vor jeder Version |
+| `/ld <aufgabe> 20m tdd` | Lauf im TDD-Modus: Tests zuerst (siehe unten); kombinierbar mit jedem Modus, z. B. `strong tdd` |
+| `/ld mode <modus>` | Modus mitten im Lauf wechseln; der Agent bekommt die neue Regel sofort |
 | `/ld status` | Restbudget, Plan, Versionen, offenes Feedback, geladener Stand der Erweiterung (`pi-live-delivery 0.1.0 (84ea50d)`, `+` = nicht committet) |
 | `/ld budget 30m` | Gesamtbudget ändern |
 | `/ld stop` | Abschluss anfordern: letzte Version, dann `ld_done` |

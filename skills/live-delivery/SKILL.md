@@ -20,7 +20,7 @@ schaut zu, probiert Versionen aus und schreibt Feedback ins Fenster. Die Erweite
 3. **Jede Version:**
    1. bauen (Tests zuerst, wo es passt),
    2. ausführen und testen – nur was läuft, wird geliefert,
-   3. Review (siehe unten),
+   3. Review – je nach Modus (siehe „Modi“),
    4. `ld_publish` mit einer Zeile, was die Version kann, und einem `preview`-Kommando,
       mit dem der Nutzer sie startet,
    5. Todo abhaken, mit `ld_status` offenes Feedback ansehen, nächste Version planen.
@@ -58,6 +58,21 @@ schaut zu, probiert Versionen aus und schreibt Feedback ins Fenster. Die Erweite
   und die Annahme in der Zusammenfassung nennen.
 - Kein Aufhören mitten in einer Version, solange Budget da ist.
 
+## Modi (`/ld <aufgabe> 20m fast|medium|strong`)
+
+Der Modus legt fest, wie oft ein Reviewer prüft. Standard ist `medium`. Der Nutzer kann ihn
+mitten im Lauf mit `/ld mode <modus>` ändern; dann gilt sofort der neue.
+
+| Modus | Reviewer |
+|---|---|
+| `fast` | keiner – selbst testen und liefern |
+| `medium` | **einer pro Lauf**: vor dem `ld_publish` der letzten Version (Ziel erreicht oder Budget wird knapp). Davor keiner |
+| `strong` | vor **jedem** `ld_publish` ab der zweiten Version (bei der ersten optional) |
+
+In `medium` rechtzeitig an das eine Review denken: plane es ein, solange noch Zeit ist. Kommt die
+Abschluss-Nachricht, reicht die Zeit meist nicht mehr – dann ohne Review liefern und das im
+Fazit sagen. TDD (`tdd`) ist davon unabhängig und lässt sich mit jedem Modus kombinieren.
+
 ## TDD-Modus (`/ld <aufgabe> 20m tdd`)
 
 Tests zuerst, und zwar von jemand anderem als dem, der den Code schreibt. Die Erweiterung prüft
@@ -86,7 +101,7 @@ den Rot-Schritt der Version und grüne Tests.
       Test-Schreiber nachschärfen lassen.
    4. **Bauen bis grün.** Die Testdateien nicht ändern. Ist ein Test falsch, dem Nutzer sagen;
       nur mit seinem Einverständnis ändern und `testChangeReason` bei `ld_publish` angeben.
-   5. Reviewer (siehe unten) – er prüft jetzt vor allem Randfälle und Nebenwirkungen, die kein
+   5. Reviewer je nach Modus (siehe „Modi“) – er prüft jetzt vor allem Randfälle und Nebenwirkungen, die kein
       Test abdeckt (z. B. Schreiben ins Home-Verzeichnis, sehr große/tiefe Eingaben).
    6. **`ld_publish`** – läuft die Tests selbst und liefert nur bei grün.
    - **Nie eine Prüfung umgehen:** vor `ld_red` keinen Produktionscode schreiben, auch nicht
@@ -132,7 +147,7 @@ subagent spawn
 - **Builder** ab der zweiten Version für unabhängige Teile (z. B. Backend/Frontend, Feature/Tests):
   `subagent` mit `isolate: true`, `run_in_background: true`. Danach mit `subagent wait`
   einsammeln, Branch `pier/<slug>` mit `git merge --no-ff` übernehmen, gesamt testen.
-- **Reviewer** vor jedem `ld_publish` ab der zweiten Version (bei der ersten optional):
+- **Reviewer** – wann, bestimmt der Modus (siehe „Modi“). Vorlage:
   ```
   subagent spawn
     description: "review-v<N>"

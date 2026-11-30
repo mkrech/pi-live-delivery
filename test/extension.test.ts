@@ -93,7 +93,7 @@ test('full run: /ld start → plan → v1 → continue → feedback → v2 → b
     assert.equal(h.sentUser.length, 1);
     assert.match(h.sentUser[0].c, /^\/skill:live-delivery Live-Delivery-Lauf: Todo-CLI in Python/);
     assert.deepEqual(h.sentUser[0].o, { expandPromptTemplates: true });
-    assert.match(h.status.get('live-delivery') ?? '', /LD · noch keine Version · 10 Min übrig/);
+    assert.match(h.status.get('live-delivery') ?? '', /LD · medium · noch keine Version · 10 Min übrig/);
 
     // system prompt section while active
     const bas = await h.emit('before_agent_start', { systemPrompt: 'BASE', systemPromptOptions: {}, messageType: 'user', prompt: 'x' });
@@ -691,5 +691,36 @@ test('TDD off: ld_red is refused, ld_publish works as before', async () => {
   await assert.rejects(h.tool('ld_red', { files: ['x'] }), /nur im TDD-Modus/);
   writeFileSync(join(dir, 'x.txt'), 'x');
   assert.match((await h.tool('ld_publish', { summary: 'x' })).content[0].text, /^v1 geliefert/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('modes: /ld … strong tdd starts with that mode; /ld mode switches mid-run and tells the agent', async () => {
+  const dir = lockedRepo();
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Rechner 20m strong tdd');
+  assert.match(h.sentUser[0].c, /Modus: strong \+ TDD – Modus strong: vor JEDEM ld_publish/);
+  assert.match(h.status.get('live-delivery') ?? '', /^LD · strong\+tdd · noch keine Version/);
+  await h.command('mode turbo');
+  assert.match(h.notes.at(-1) ?? '', /Modus "turbo" gibt es nicht.*Aktuell: strong/);
+  h.setIdle(false);
+  await h.command('mode fast');
+  assert.match(h.notes.at(-1) ?? '', /Modus jetzt fast/);
+  assert.match(h.status.get('live-delivery') ?? '', /^LD · fast\+tdd/);
+  assert.deepEqual(h.sentMsg.at(-1).o, { deliverAs: 'steer' });
+  assert.match(h.sentMsg.at(-1).m.content, /Modus auf fast.*KEIN Reviewer/);
+  assert.match((await h.tool('ld_status', {})).content[0].text, /Modus: fast \+ TDD/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('modes: default is medium; ld_begin without /ld takes a mode', async () => {
+  const dir = lockedRepo();
+  const h = harness(dir);
+  liveDelivery(h.pi);
+  await h.command('Rechner 20m');
+  assert.match(h.status.get('live-delivery') ?? '', /^LD · medium ·/);
+  await h.tool('ld_done', { fazit: 'x' });
+  await h.tool('ld_begin', { goal: 'Neu', plan: ['v1'], mode: 'fast' });
+  assert.match((await h.tool('ld_status', {})).content[0].text, /Modus: fast/);
   rmSync(dir, { recursive: true, force: true });
 });

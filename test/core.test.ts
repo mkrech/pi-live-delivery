@@ -36,15 +36,20 @@ test('parseCommand', () => {
   assert.deepEqual(parseCommand('versions'), { kind: 'versions', n: undefined });
   assert.deepEqual(parseCommand('versions v2'), { kind: 'versions', n: 2 });
   assert.deepEqual(parseCommand('budget 30m'), { kind: 'budget', ms: 30 * MIN, raw: '30m' });
-  assert.deepEqual(parseCommand('Todo-CLI in Python 30m'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: 30 * MIN, tdd: false });
-  assert.deepEqual(parseCommand('Todo-CLI in Python'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: DEFAULT_BUDGET_MS, tdd: false });
+  assert.deepEqual(parseCommand('Todo-CLI in Python 30m'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: 30 * MIN, tdd: false, mode: 'medium' });
+  assert.deepEqual(parseCommand('Todo-CLI in Python'), { kind: 'start', goal: 'Todo-CLI in Python', budgetMs: DEFAULT_BUDGET_MS, tdd: false, mode: 'medium' });
   // a single word that looks like a number stays the goal
-  assert.deepEqual(parseCommand('2048'), { kind: 'start', goal: '2048', budgetMs: DEFAULT_BUDGET_MS, tdd: false });
+  assert.deepEqual(parseCommand('2048'), { kind: 'start', goal: '2048', budgetMs: DEFAULT_BUDGET_MS, tdd: false, mode: 'medium' });
   // tdd and budget as trailing options, in any order
-  assert.deepEqual(parseCommand('Rechner 20m tdd'), { kind: 'start', goal: 'Rechner', budgetMs: 20 * MIN, tdd: true });
-  assert.deepEqual(parseCommand('Rechner tdd 20m'), { kind: 'start', goal: 'Rechner', budgetMs: 20 * MIN, tdd: true });
-  assert.deepEqual(parseCommand('Rechner TDD'), { kind: 'start', goal: 'Rechner', budgetMs: DEFAULT_BUDGET_MS, tdd: true });
-  assert.deepEqual(parseCommand('tdd'), { kind: 'start', goal: 'tdd', budgetMs: DEFAULT_BUDGET_MS, tdd: false });
+  assert.deepEqual(parseCommand('Rechner 20m tdd'), { kind: 'start', goal: 'Rechner', budgetMs: 20 * MIN, tdd: true, mode: 'medium' });
+  assert.deepEqual(parseCommand('Rechner tdd 20m'), { kind: 'start', goal: 'Rechner', budgetMs: 20 * MIN, tdd: true, mode: 'medium' });
+  assert.deepEqual(parseCommand('Rechner TDD'), { kind: 'start', goal: 'Rechner', budgetMs: DEFAULT_BUDGET_MS, tdd: true, mode: 'medium' });
+  assert.deepEqual(parseCommand('Rechner 20m strong tdd'), { kind: 'start', goal: 'Rechner', budgetMs: 20 * MIN, tdd: true, mode: 'strong' });
+  assert.deepEqual(parseCommand('Rechner FAST'), { kind: 'start', goal: 'Rechner', budgetMs: DEFAULT_BUDGET_MS, tdd: false, mode: 'fast' });
+  assert.deepEqual(parseCommand('fast'), { kind: 'start', goal: 'fast', budgetMs: DEFAULT_BUDGET_MS, tdd: false, mode: 'medium' });
+  assert.deepEqual(parseCommand('mode strong'), { kind: 'mode', mode: 'strong', raw: 'strong' });
+  assert.deepEqual(parseCommand('mode turbo'), { kind: 'mode', mode: undefined, raw: 'turbo' });
+  assert.deepEqual(parseCommand('tdd'), { kind: 'start', goal: 'tdd', budgetMs: DEFAULT_BUDGET_MS, tdd: false, mode: 'medium' });
 });
 
 test('nextVersion and remaining budget', () => {
@@ -250,4 +255,18 @@ test('graceOver only after the grace period of an open run with a sent wrap-up',
   s.done = true;
   assert.equal(graceOver(s, 1000 + WRAPUP_GRACE_MS), false);
   assert.match(wrapupMessage(newRun('Z', 60_000, 0), 0), /nicht weiter debuggen, nicht liefern/);
+});
+
+test('reviewRule per mode, shown in the system prompt and status', () => {
+  const base = newRun('Ziel', 20 * MIN, 0);
+  assert.match(promptSection(base, 0), /Modus: medium\./);
+  assert.match(promptSection(base, 0), /nur EIN Review pro Lauf/);
+  assert.match(promptSection({ ...base, mode: 'fast' }, 0), /KEIN Reviewer/);
+  assert.match(promptSection({ ...base, mode: 'strong', tdd: true }, 0), /Modus: strong \+ TDD\./);
+  assert.match(promptSection({ ...base, mode: 'strong' }, 0), /vor JEDEM ld_publish/);
+  assert.match(statusText({ ...base, mode: 'fast' }, 0), /\nModus: fast\n/);
+  // runs persisted before modes existed count as medium
+  const old = { ...base } as Partial<typeof base>;
+  delete old.mode;
+  assert.match(promptSection(old as typeof base, 0), /Modus: medium/);
 });

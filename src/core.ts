@@ -28,6 +28,15 @@ export interface Version {
   withoutTest?: string;
 }
 
+/** How thoroughly a run checks its versions: fast = no reviewer, medium = one reviewer at the end, strong = reviewer for every version. */
+export type Mode = 'fast' | 'medium' | 'strong';
+export const MODES: readonly Mode[] = ['fast', 'medium', 'strong'];
+export const DEFAULT_MODE: Mode = 'medium';
+
+export function modeOf(s: RunState): Mode {
+  return s.mode ?? DEFAULT_MODE;
+}
+
 export interface RedStep {
   version: number;
   /** Commit that holds only the new failing tests. */
@@ -61,6 +70,8 @@ export interface RunState {
   wrapupSent: boolean;
   /** When the wrap-up message went out; the grace period counts from here. */
   wrapupAt?: number;
+  /** Review depth (default medium). */
+  mode?: Mode;
   /** Test-first mode: every version starts with a red ld_red commit, ld_publish needs green tests. */
   tdd?: boolean;
   /** Shell command that runs the project's tests (exit code 0 = green). */
@@ -73,8 +84,9 @@ export interface RunState {
   endedAt?: number;
 }
 
-export function newRun(goal: string, budgetMs: number, now: number, plan: string[] = [], firstVersion = 1, baseCommit?: string, tdd = false): RunState {
+export function newRun(goal: string, budgetMs: number, now: number, plan: string[] = [], firstVersion = 1, baseCommit?: string, tdd = false, mode: Mode = DEFAULT_MODE): RunState {
   return {
+    mode,
     ...(tdd ? { tdd: true } : {}),
     id: `ld-${now.toString(36)}`,
     goal: goal.trim(),
@@ -143,7 +155,8 @@ export type LdCommand =
   | { kind: 'stop' }
   | { kind: 'versions'; n?: number }
   | { kind: 'budget'; ms?: number; raw: string }
-  | { kind: 'start'; goal: string; budgetMs: number; tdd: boolean }
+  | { kind: 'start'; goal: string; budgetMs: number; tdd: boolean; mode: Mode }
+  | { kind: 'mode'; mode?: Mode; raw: string }
   | { kind: 'help' };
 
 export function parseCommand(args: string): LdCommand {
@@ -153,20 +166,28 @@ export function parseCommand(args: string): LdCommand {
   if (text === 'stop') return { kind: 'stop' };
   const versions = /^versions?(?:\s+v?(\d+))?$/i.exec(text);
   if (versions) return { kind: 'versions', n: versions[1] ? Number(versions[1]) : undefined };
+  const modeCmd = /^mode(?:\s+(\S+))?$/i.exec(text);
+  if (modeCmd) {
+    const m = modeCmd[1]?.toLowerCase();
+    return { kind: 'mode', mode: MODES.includes(m as Mode) ? (m as Mode) : undefined, raw: modeCmd[1] ?? '' };
+  }
   const budget = /^budget\s+(.+)$/i.exec(text);
   if (budget) return { kind: 'budget', ms: parseDuration(budget[1]), raw: budget[1] };
-  // Trailing options in any order: a budget ("20m") and/or "tdd".
+  // Trailing options in any order: a budget ("20m"), a mode (fast|medium|strong) and/or "tdd".
   const words = text.split(/\s+/);
   let budgetMs: number | undefined;
   let tdd = false;
+  let mode: Mode | undefined;
   while (words.length > 1) {
     const w = words[words.length - 1];
-    if (/^tdd$/i.test(w) && !tdd) tdd = true;
+    const lw = w.toLowerCase();
+    if (lw === 'tdd' && !tdd) tdd = true;
+    else if (!mode && MODES.includes(lw as Mode)) mode = lw as Mode;
     else if (budgetMs === undefined && parseDuration(w) !== undefined) budgetMs = parseDuration(w);
     else break;
     words.pop();
   }
-  return { kind: 'start', goal: words.join(' '), budgetMs: budgetMs ?? DEFAULT_BUDGET_MS, tdd };
+  return { kind: 'start', goal: words.join(' '), budgetMs: budgetMs ?? DEFAULT_BUDGET_MS, tdd, mode: mode ?? DEFAULT_MODE };
 }
 
 export interface SettleInput {
@@ -263,11 +284,12 @@ export function promptSection(s: RunState, now: number): string {
     `Budget: ${formatDuration(s.budgetMs)}, verbleibend ca. ${formatDuration(remainingMs(s, now))}.`,
     `Gelieferte Versionen: ${s.versions.length === 0 ? 'keine' : s.versions.map((v) => `v${v.n}`).join(', ')}. Nächste: v${nextVersion(s)}.`,
     `Offenes Feedback: ${openFeedback(s).length}.`,
+    `Modus: ${modeOf(s)}${s.tdd ? ' + TDD' : ''}.`,
     'Arbeitsweise (Details im Skill `live-delivery`):',
     `- Die erste Version (v${s.firstVersion}) so klein wie möglich, aber lauffähig. Jede weitere Version auf Basis der echten Ergebnisse und des Feedbacks.`,
     '- Jede Version bringt sichtbaren Fortschritt (neue Fähigkeit, umgesetztes Feedback, behobener Fehler). Kleinkram sammeln und mit der nächsten echten Version liefern, keine Mini-Versionen.',
     '- Versionsplan als Todos (todo_write), eine Version pro Eintrag.',
-    '- Jede Version: bauen, testen, vor ld_publish einen Reviewer-Subagent den Diff prüfen lassen (sofern subagent verfügbar). Reviewer ohne `isolate`, mit `cwd` im Repo: die neue Version liegt noch unkommittet im Arbeitsstand.',
+    `- Jede Version: bauen, testen, ld_publish. ${reviewRule(modeOf(s))}`,
     '- Liefern nur mit ld_publish (commit + tag). Nicht selbst committen oder taggen, ld/*-Tags nie löschen oder verschieben.',
     '- Unabhängige Teile ab v2 parallel mit `subagent` und `isolate: true`, höchstens 3 Worker gleichzeitig.',
     '- Ändert oder widerspricht Feedback dem Ziel, das Ziel mit ld_begin (goal) nachziehen.',
@@ -290,7 +312,7 @@ export function statusText(s: RunState | undefined, now: number): string {
     : '\nVersionen: noch keine';
   const open = openFeedback(s);
   const fb = open.length ? `\nOffenes Feedback:\n${open.map((f) => `  - ${f.text}`).join('\n')}` : '\nOffenes Feedback: keins';
-  return head + tddStatus(s) + plan + versions + fb;
+  return head + `\nModus: ${modeOf(s)}${s.tdd ? ' + TDD' : ''}` + tddStatus(s) + plan + versions + fb;
 }
 
 /** Latest persisted state on the session branch (custom entries written with appendEntry). */
@@ -425,4 +447,12 @@ function tddPromptLines(s: RunState): string[] {
     '- Reine Darstellungsänderung ohne sinnvollen Test: ld_publish mit withoutTest: "<Grund>".',
     red ? `- Stand: v${red.version} ist rot (${red.files.join(', ')}). Jetzt bauen bis grün.` : `- Stand: für v${nextVersion(s)} fehlt noch ld_red.`,
   ];
+}
+
+/** Reviewer rule of a mode, for the system prompt. */
+export function reviewRule(mode: Mode): string {
+  const how = 'Reviewer-Subagent ohne `isolate`, mit `cwd` im Repo (die neue Version liegt noch unkommittet im Arbeitsstand).';
+  if (mode === 'fast') return 'Modus fast: KEIN Reviewer – selbst testen und liefern.';
+  if (mode === 'strong') return `Modus strong: vor JEDEM ld_publish ab v2 (bei der ersten Version optional) einen ${how}`;
+  return `Modus medium: nur EIN Review pro Lauf – vor dem ld_publish der letzten Version (Ziel erreicht oder Budget wird knapp) einen ${how} Davor kein Reviewer.`;
 }
